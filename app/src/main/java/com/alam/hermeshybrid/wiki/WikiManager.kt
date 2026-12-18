@@ -35,7 +35,11 @@ class WikiManager(private val context: Context) {
     )
 
     private val corePriorityFolders = setOf(
-        "app creator", "sops", "reports", "setup", "proposals", "watchers"
+        "family_trees", "voter_lists", "vaad", "app creator", "sops", "reports", "setup", "proposals", "watchers"
+    )
+
+    private val ignoredFolders = setOf(
+        "gemini-scribe", "_metadata", "metadata", "_templates", "instantusername-clone"
     )
 
     fun getLocalFolderUri(): String? = prefs.getString("local_folder_uri", null)
@@ -99,17 +103,18 @@ class WikiManager(private val context: Context) {
                         if (copyDocFile(child, "$relPrefix$name")) count++
                     }
                 }
-                for (child in children) {
+                // Process smaller/summary subfolders before massive 'gata' folder
+                val sortedDirs = children.filter { it.isDirectory && !(it.name ?: "").startsWith(".") }
+                    .sortedBy { if ((it.name ?: "").equals("gata", ignoreCase = true)) 1 else 0 }
+                for (child in sortedDirs) {
                     if (count >= maxTotal) break
                     val name = child.name ?: continue
-                    if (name.startsWith(".")) continue
-                    if (child.isDirectory) {
-                        scanSubDir(child, "$relPrefix$name/", depth + 1, maxTotal)
-                    }
+                    if (name.lowercase() in ignoredFolders) continue
+                    scanSubDir(child, "$relPrefix$name/", depth + 1, maxTotal)
                 }
             }
 
-            // Pass 1: Copy ALL root .md files first (handover.md, index.md, hot_cache.md, USER.md, etc.)
+            // Pass 1: Copy ALL root .md files first (handover.md, index.md, hot_cache.md, village_directory.md, etc.)
             for (child in rootChildren) {
                 val name = child.name ?: continue
                 if (name.startsWith(".")) continue
@@ -118,22 +123,24 @@ class WikiManager(private val context: Context) {
                 }
             }
 
-            // Pass 2: Copy priority folders (App Creator/, sops/, reports/, setup/, etc.)
+            // Pass 2: Copy priority folders (family_trees/, voter_lists/, vaad/, App Creator/, sops/, etc.)
             for (child in rootChildren) {
                 val name = child.name ?: continue
                 if (child.isDirectory && name.lowercase() in corePriorityFolders) {
-                    scanSubDir(child, "$name/", 1, maxTotal = 160)
+                    scanSubDir(child, "$name/", 1, maxTotal = 500)
                 }
             }
 
-            // Pass 3: Copy remaining folders up to 240 files total
-            for (child in rootChildren) {
-                if (count >= 240) break
+            // Pass 3: Copy land_records/ (top files & batches before gata/) + remaining folders up to 1200 files
+            val remainingDirs = rootChildren.filter {
+                val name = (it.name ?: "").lowercase()
+                it.isDirectory && !name.startsWith(".") && name !in corePriorityFolders && name !in ignoredFolders
+            }.sortedBy { if ((it.name ?: "").equals("land_records", ignoreCase = true)) 0 else 1 }
+
+            for (child in remainingDirs) {
+                if (count >= 1200) break
                 val name = child.name ?: continue
-                if (name.startsWith(".")) continue
-                if (child.isDirectory && name.lowercase() !in corePriorityFolders) {
-                    scanSubDir(child, "$name/", 1, maxTotal = 240)
-                }
+                scanSubDir(child, "$name/", 1, maxTotal = 1200)
             }
 
             count
@@ -177,8 +184,13 @@ class WikiManager(private val context: Context) {
                 if (!path.endsWith(".md", ignoreCase = true)) continue
                 if (path.startsWith(".")) continue
 
-                if (path in setOf("index.md", "hot_cache.md", "handover.md", "user_facts.md", "projects.md", "SOUL.md", "USER.md") ||
-                    path.startsWith("App Creator/", ignoreCase = true)
+                if (path in setOf("index.md", "hot_cache.md", "handover.md", "user_facts.md", "projects.md", "SOUL.md", "USER.md", "village_directory.md", "erollgen-draft-roll-hin-54-wi.md") ||
+                    path.startsWith("App Creator/", ignoreCase = true) ||
+                    path.startsWith("family_trees/", ignoreCase = true) ||
+                    path.startsWith("voter_lists/", ignoreCase = true) ||
+                    path.startsWith("vaad/", ignoreCase = true) ||
+                    path.startsWith("land_records/batches/", ignoreCase = true) ||
+                    (path.startsWith("land_records/", ignoreCase = true) && !path.startsWith("land_records/gata/", ignoreCase = true))
                 ) {
                     priorityPaths.add(path)
                 } else {
@@ -186,8 +198,8 @@ class WikiManager(private val context: Context) {
                 }
             }
 
-            // Sync priority files + up to 25 additional markdown notes to stay fast on mobile
-            val toDownload = (priorityPaths + otherMdPaths.take(25)).distinct()
+            // Sync priority files + up to 50 additional markdown notes
+            val toDownload = (priorityPaths.take(200) + otherMdPaths.take(50)).distinct()
             var count = 0
             for (path in toDownload) {
                 val rawUrl = "https://api.github.com/repos/$cleanRepo/contents/$path"
@@ -281,7 +293,8 @@ class WikiManager(private val context: Context) {
     }
 
     /**
-     * Searches synced offline wiki_cache/ for relevant snippets matching the user's query.
+     * Searches synced offline wiki_cache/ for relevant snippets matching the user's query,
+     * preserving Hindi Devanagari matras (\p{M}) and matching both Roman & Devanagari names.
      */
     suspend fun searchWiki(query: String, maxChars: Int = 700): String = withContext(Dispatchers.IO) {
         val mdFiles = cacheDir.walkTopDown()
@@ -295,51 +308,248 @@ class WikiManager(private val context: Context) {
             "hai", "hain", "usi", "ko", "sab", "everything", "all", "mera", "mere",
             "file", "note", "notes", "imported", "import", "kiya", "hu", "hoon", "batao",
             "dikhao", "padho", "summarize", "summary", "please", "is", "app", "me", "mein",
-            "hermeswiki", "hermes", "and", "the", "for", "from"
+            "hermeswiki", "hermes", "and", "the", "for", "from", "search", "karna", "ye",
+            "nahi", "isi", "usme", "isme", "dekho", "dhundho", "dhoondho", "khojo", "find",
+            "check", "village", "gaon"
         )
 
-        val terms = lower
-            .replace(Regex("""[^\p{L}\p{N}\s_-]"""), " ")
+        // Preserve \p{M} so Hindi matras (ा, ि, ी, ु, ू, े, ै, ो, ौ, ं, ्) are NOT stripped!
+        val rawTerms = lower
+            .replace(Regex("""[^\p{L}\p{M}\p{N}\s_-]"""), " ")
             .split(Regex("""\s+"""))
             .filter { it.length >= 2 && it !in stopWords }
 
         // If the user asked to read/summarize the wiki/folder in general, return the rich overview!
-        if (terms.isEmpty() || lower.contains("everything") || lower.contains("sab read") ||
+        if (rawTerms.isEmpty() || lower.contains("everything") || lower.contains("sab read") ||
             lower.contains("wiki read") || lower.contains("read wiki") || lower.contains("hermeswiki")
         ) {
             return@withContext getWikiOverview(maxChars = maxOf(maxChars, 1750))
         }
 
-        val matches = mutableListOf<Pair<Int, String>>()
+        val expandedTerms = expandBilingualTerms(rawTerms)
+        val phraseCandidates = buildPhraseCandidates(rawTerms)
+        val latinSkeletons = rawTerms
+            .filter { it.any { ch -> ch in 'a'..'z' } }
+            .mapNotNull { term ->
+                val skel = romToSkeleton(term)
+                if (skel.length >= 3 || term == "ali") skel else null
+            }
+            .distinct()
+
+        data class FileMatch(val score: Int, val relPath: String, val snippets: List<String>)
+        val matches = mutableListOf<FileMatch>()
+
         for (file in mdFiles) {
             val text = runCatching { file.readText() }.getOrDefault("")
             if (text.isBlank()) continue
             val lowerText = text.lowercase()
             val relPath = file.relativeTo(cacheDir).path
-            val coreBoost = if (file.name in corePriorityFileNames || relPath.startsWith("App Creator/")) 2 else 0
-            val hitScore = terms.count { lowerText.contains(it) } +
-                terms.count { relPath.lowercase().contains(it) } * 3
-            if (hitScore > 0) {
-                val firstHitIdx = terms.mapNotNull { t ->
-                    val idx = lowerText.indexOf(t)
-                    if (idx >= 0) idx else null
-                }.minOrNull() ?: 0
-                val start = (firstHitIdx - 80).coerceAtLeast(0)
-                val end = (start + 360).coerceAtMost(text.length)
-                val excerpt = text.substring(start, end).replace("\n", " ").trim()
-                matches.add((hitScore + coreBoost) to "[$relPath]: $excerpt")
+            val relLower = relPath.lowercase()
+
+            val phraseHit = phraseCandidates.any { it.length >= 4 && lowerText.contains(it) }
+            val termHits = expandedTerms.count { lowerText.contains(it) }
+            val pathHits = expandedTerms.count { relLower.contains(it) }
+
+            var skeletonLineHits = 0
+            val lines = text.lines()
+            val lineScores = mutableListOf<Pair<Int, Int>>() // (lineIndex, score)
+
+            val needSkeletonScan = latinSkeletons.isNotEmpty() && text.length < 550_000 && !phraseHit
+            val firstCharsForSkel = if (needSkeletonScan) {
+                latinSkeletons.map { it.first() }.toSet()
+            } else emptySet()
+
+            if (phraseHit || termHits > 0 || needSkeletonScan) {
+                for (i in lines.indices) {
+                    val line = lines[i]
+                    if (line.isBlank()) continue
+                    val lLower = line.lowercase()
+                    var lScore = 0
+                    if (phraseCandidates.any { it.length >= 4 && lLower.contains(it) }) lScore += 15
+                    lScore += expandedTerms.count { lLower.contains(it) } * 3
+
+                    if (lScore == 0 && needSkeletonScan && line.any { it in '\u0900'..'\u097F' } &&
+                        line.any { ch -> mappedFirstChar(ch) in firstCharsForSkel }
+                    ) {
+                        val devWords = line.split(Regex("""[^\p{L}\p{M}]+""")).filter { it.length >= 2 }
+                        val devSkeletons = devWords.map { devToSkeleton(it) }
+                        val skelMatches = latinSkeletons.count { target -> devSkeletons.any { it == target } }
+                        if (skelMatches >= minOf(2, latinSkeletons.size) && (latinSkeletons.size > 1 || latinSkeletons[0].length >= 3)) {
+                            lScore += skelMatches * 4
+                            skeletonLineHits++
+                        }
+                    }
+                    if (lScore > 0) {
+                        lineScores.add(i to lScore)
+                    }
+                }
+            }
+
+            val totalScore = (if (phraseHit) 20 else 0) +
+                termHits * 3 +
+                pathHits * 4 +
+                skeletonLineHits * 4 +
+                (if (file.name in corePriorityFileNames || relPath.startsWith("family_trees/") || relPath.startsWith("voter_lists/") || relPath.startsWith("App Creator/")) 2 else 0)
+
+            if (totalScore > 0 && lineScores.isNotEmpty()) {
+                val topLines = lineScores.sortedByDescending { it.second }
+                val chosenWindows = mutableListOf<String>()
+                val usedCenters = mutableListOf<Int>()
+                for ((centerIdx, _) in topLines) {
+                    if (chosenWindows.size >= 2) break
+                    if (usedCenters.any { kotlin.math.abs(it - centerIdx) <= 6 }) continue
+                    usedCenters.add(centerIdx)
+                    val from = (centerIdx - 2).coerceAtLeast(0)
+                    val to = (centerIdx + 4).coerceAtMost(lines.lastIndex)
+                    val block = lines.subList(from, to + 1).joinToString(" | ").replace(Regex("\\s+"), " ").trim()
+                    if (block.isNotBlank()) chosenWindows.add(block.take(420))
+                }
+                if (chosenWindows.isNotEmpty()) {
+                    matches.add(FileMatch(totalScore, relPath, chosenWindows))
+                }
+            } else if (pathHits > 0) {
+                val excerpt = text.replace(Regex("\\s+"), " ").trim().take(320)
+                matches.add(FileMatch(totalScore, relPath, listOf(excerpt)))
             }
         }
 
         if (matches.isEmpty()) {
             return@withContext getWikiOverview(maxChars = maxOf(maxChars, 1400))
         }
+
         val sb = StringBuilder()
-        sb.appendLine("## Local Wiki Context")
-        for ((_, line) in matches.sortedByDescending { it.first }.take(4)) {
-            if (sb.length + line.length > maxChars) break
-            sb.appendLine("- $line")
+        sb.appendLine("## Local Wiki Matches (${matches.size} files)")
+        for (m in matches.sortedByDescending { it.score }.take(4)) {
+            for (snip in m.snippets) {
+                val entry = "- [${m.relPath}]: $snip"
+                if (sb.length + entry.length > maxChars) break
+                sb.appendLine(entry)
+            }
         }
         sb.toString().trim()
+    }
+
+    private fun expandBilingualTerms(terms: List<String>): List<String> {
+        val aliases = mapOf(
+            "kansapatti" to listOf("कंसापट्टी", "कंसा पट्टी"),
+            "bhivani" to listOf("भिवनी"),
+            "raigarh" to listOf("रायगढ़"),
+            "bhaidpur" to listOf("भैदपुर"),
+            "pratapgarh" to listOf("प्रतापगढ़"),
+            "patti" to listOf("पट्टी"),
+            "voter" to listOf("मतदाता", "वोटर", "erollgen"),
+            "voters" to listOf("मतदाता", "वोटर"),
+            "list" to listOf("सूची", "नामावली"),
+            "khatauni" to listOf("खतौनी"),
+            "khasra" to listOf("खसरा"),
+            "gata" to listOf("गाटा"),
+            "khata" to listOf("खाता"),
+            "family" to listOf("परिवार"),
+            "tree" to listOf("पेड़"),
+            "asgar" to listOf("असगर", "असग़र"),
+            "ali" to listOf("अली"),
+            "असगर" to listOf("asgar"),
+            "अली" to listOf("ali"),
+            "कंसापट्टी" to listOf("kansapatti"),
+            "भिवनी" to listOf("bhivani"),
+            "रायगढ़" to listOf("raigarh"),
+            "खतौनी" to listOf("khatauni"),
+            "गाटा" to listOf("gata")
+        )
+        val out = LinkedHashSet<String>()
+        for (t in terms) {
+            out.add(t)
+            aliases[t]?.let { out.addAll(it) }
+        }
+        return out.toList()
+    }
+
+    private fun buildPhraseCandidates(terms: List<String>): List<String> {
+        val out = mutableListOf<String>()
+        if (terms.size >= 2) {
+            out.add(terms.joinToString(" "))
+            val expanded = expandBilingualTerms(terms)
+            for (i in 0 until terms.size - 1) {
+                val aList = listOf(terms[i]) + (expandBilingualTerms(listOf(terms[i])))
+                val bList = listOf(terms[i + 1]) + (expandBilingualTerms(listOf(terms[i + 1])))
+                for (a in aList.distinct()) {
+                    for (b in bList.distinct()) {
+                        if (a != b) out.add("$a $b")
+                    }
+                }
+            }
+            if (expanded.isEmpty()) out.clear()
+        }
+        return out.distinct()
+    }
+
+    private fun mappedFirstChar(ch: Char): Char {
+        return when (ch) {
+            'अ', 'आ' -> 'a'
+            'इ', 'ई' -> 'i'
+            'उ', 'ऊ' -> 'u'
+            'ए', 'ऐ' -> 'e'
+            'ओ', 'औ' -> 'o'
+            'क', 'ख' -> 'k'
+            'ग', 'घ' -> 'g'
+            'च', 'छ' -> 'c'
+            'ज', 'झ', 'ज़' -> 'j'
+            'ट', 'ठ', 'त', 'थ' -> 't'
+            'ड', 'ढ', 'द', 'ध' -> 'd'
+            'ण', 'न' -> 'n'
+            'प' -> 'p'
+            'फ', 'फ़' -> 'f'
+            'ब', 'भ' -> 'b'
+            'म' -> 'm'
+            'य' -> 'y'
+            'र', 'ड़', 'ढ़' -> 'r'
+            'ल' -> 'l'
+            'व' -> 'v'
+            'श', 'ष', 'स' -> 's'
+            'ह' -> 'h'
+            else -> '\u0000'
+        }
+    }
+
+    private fun devToSkeleton(word: String): String {
+        val map = mapOf(
+            'अ' to 'a', 'आ' to 'a', 'इ' to 'i', 'ई' to 'i', 'उ' to 'u', 'ऊ' to 'u', 'ए' to 'e', 'ऐ' to 'e', 'ओ' to 'o', 'औ' to 'o',
+            'क' to 'k', 'ख' to 'k', 'ग' to 'g', 'घ' to 'g', 'च' to 'c', 'छ' to 'c', 'ज' to 'j', 'झ' to 'j',
+            'ट' to 't', 'ठ' to 't', 'ड' to 'd', 'ढ' to 'd', 'ण' to 'n', 'त' to 't', 'थ' to 't', 'द' to 'd', 'ध' to 'd', 'न' to 'n',
+            'प' to 'p', 'फ' to 'f', 'ब' to 'b', 'भ' to 'b', 'म' to 'm', 'य' to 'y', 'र' to 'r', 'ल' to 'l', 'व' to 'v',
+            'श' to 's', 'ष' to 's', 'स' to 's', 'ह' to 'h', 'ड़' to 'r', 'ढ़' to 'r', 'ज़' to 'j', 'फ़' to 'f'
+        )
+        val sb = StringBuilder()
+        var last = '\u0000'
+        for ((idx, ch) in word.withIndex()) {
+            val mapped = map[ch] ?: continue
+            if (idx == 0 || mapped !in "aiueo") {
+                if (mapped != last) {
+                    sb.append(mapped)
+                    last = mapped
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun romToSkeleton(word: String): String {
+        var w = word.lowercase()
+        val pairs = listOf(
+            "kh" to "k", "gh" to "g", "ch" to "c", "jh" to "j", "th" to "t", "dh" to "d",
+            "ph" to "f", "bh" to "b", "sh" to "s", "aa" to "a", "ee" to "i", "oo" to "u",
+            "q" to "k", "w" to "v", "z" to "j"
+        )
+        for ((a, b) in pairs) w = w.replace(a, b)
+        val sb = StringBuilder()
+        var last = '\u0000'
+        for ((idx, ch) in w.withIndex()) {
+            val keep = (idx == 0 && ch in "aeiou") || (ch in 'b'..'z' && ch !in "aeiou")
+            if (keep && ch != last) {
+                sb.append(ch)
+                last = ch
+            }
+        }
+        return sb.toString()
     }
 }

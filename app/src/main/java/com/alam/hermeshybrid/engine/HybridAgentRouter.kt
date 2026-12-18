@@ -78,19 +78,24 @@ class HybridAgentRouter(
     )
 
     private val wikiContinuationMarkers = listOf(
-        "everything", "sab", "all", "read", "padho", "poora", "poore", "summary", "summarize"
+        "everything", "sab", "all", "read", "padho", "poora", "poore", "summary", "summarize",
+        "isi me", "isi mein", "usme", "usmein", "isme", "ismein", "ye nahi", "folder me",
+        "folder mein", "village me", "village mein", "gaon", "search karo", "search karna",
+        "dhundho", "dhoondho", "khojo", "dekho", "check karo", "name hai"
     )
 
     // Rolling last 4 turns so follow-ups ("bas itna hi?", "aur batao") & topic pivots stay in context
     private val recentHistory = mutableListOf<Pair<String, String>>()
     private var lastSearchResult: LiveSearchResult? = null
     private var lastTopicQuery: String = ""
+    private var lastWikiSearchTerms: String = ""
     private var lastTurnWasWiki: Boolean = false
 
     fun clearHistory() {
         recentHistory.clear()
         lastSearchResult = null
         lastTopicQuery = ""
+        lastWikiSearchTerms = ""
         lastTurnWasWiki = false
     }
 
@@ -99,6 +104,7 @@ class HybridAgentRouter(
         recentHistory.addAll(turns.takeLast(6))
         lastSearchResult = null
         lastTopicQuery = turns.lastOrNull()?.first.orEmpty()
+        lastWikiSearchTerms = ""
         lastTurnWasWiki = wikiKeywords.any { lastTopicQuery.lowercase().contains(it) }
     }
 
@@ -145,7 +151,28 @@ class HybridAgentRouter(
         }
 
         val skillsContext = skillManager.buildSkillsPrompt().take(200)
-        val wikiQuery = if (intent == TurnIntent.EXPAND_FOLLOWUP && lastTopicQuery.isNotBlank()) {
+        val wikiQuery = if (intent == TurnIntent.WIKI_LOOKUP) {
+            val specificPart = extractWikiSearchSubject(trimmed)
+            if (specificPart.isNotBlank()) {
+                // Keep refining subject if user adds e.g. "kansapatti" after "Asgar Ali"
+                val merged = if (lastWikiSearchTerms.isNotBlank() && specificPart.split(" ").size <= 2 &&
+                    !specificPart.contains(lastWikiSearchTerms, ignoreCase = true) &&
+                    !lastTurnWasPureOverview(specificPart)
+                ) {
+                    "$lastWikiSearchTerms $specificPart"
+                } else {
+                    specificPart
+                }
+                if (specificPart.split(" ").size >= 2 || specificPart.any { it in '\u0900'..'\u097F' }) {
+                    lastWikiSearchTerms = specificPart
+                }
+                merged
+            } else if (lastWikiSearchTerms.isNotBlank()) {
+                "$lastWikiSearchTerms $trimmed"
+            } else {
+                trimmed
+            }
+        } else if (intent == TurnIntent.EXPAND_FOLLOWUP && lastTopicQuery.isNotBlank()) {
             "$lastTopicQuery $trimmed"
         } else {
             trimmed
@@ -218,9 +245,9 @@ class HybridAgentRouter(
                 )
             } else if (intent == TurnIntent.WIKI_LOOKUP) {
                 appendLine(
-                    "RULES: Alam's Wiki folder (${wikiManager.getLocalFolderName()}) IS CONNECTED and loaded in Local Wiki Context above. " +
-                        "Summarize or answer directly from those synced Wiki files in natural Hinglish (active focus, recent handover, projects/apps, and key records). " +
-                        "NEVER ask Alam which file to read, NEVER pretend the folder is missing, and NEVER repeat the user prompt."
+                    "RULES: Alam's Wiki folder (${wikiManager.getLocalFolderName()}) IS CONNECTED and matching records are loaded in Local Wiki Matches / Overview above. " +
+                        "Extract and present ALL matching entries directly in Hinglish (names, father/husband name, house/gata/khata number, village, and filename). " +
+                        "NEVER ask Alam for another file or khatedar name if matching lines are already shown above, and NEVER pretend the folder is missing."
                 )
             } else if (intent == TurnIntent.CASUAL_OR_META) {
                 appendLine(
@@ -311,5 +338,28 @@ class HybridAgentRouter(
             prevLower.contains("news") && !pivotLower.contains("news") -> "$pivot news"
             else -> "$previousQuery $pivot"
         }
+    }
+
+    private fun lastTurnWasPureOverview(part: String): Boolean {
+        val l = part.lowercase()
+        return l in setOf("everything", "sab", "overview", "summary")
+    }
+
+    private fun extractWikiSearchSubject(raw: String): String {
+        val fillers = setOf(
+            "wiki", "read", "karo", "kar", "lo", "folder", "name", "ka", "ki", "ke",
+            "hai", "hain", "usi", "ko", "sab", "everything", "all", "mera", "mere",
+            "file", "note", "notes", "imported", "import", "kiya", "hu", "hoon", "batao",
+            "dikhao", "padho", "summarize", "summary", "please", "is", "app", "me", "mein",
+            "hermeswiki", "hermes", "and", "the", "for", "from", "search", "karna", "ye",
+            "nahi", "isi", "usme", "isme", "dekho", "dhundho", "dhoondho", "khojo", "find",
+            "check", "village", "gaon"
+        )
+        return raw.lowercase()
+            .replace(Regex("""[^\p{L}\p{M}\p{N}\s_-]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 2 && it !in fillers }
+            .joinToString(" ")
+            .trim()
     }
 }

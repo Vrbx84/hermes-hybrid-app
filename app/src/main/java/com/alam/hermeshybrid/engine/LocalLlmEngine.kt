@@ -7,12 +7,18 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
+import com.google.ai.edge.litertlm.ThinkingConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import kotlin.coroutines.resume
 
 /**
- * Wraps Google LiteRT-LM Engine for on-device Gemma 4 E4B (.litertlm) inference.
+ * Wraps Google LiteRT-LM Engine for on-device Gemma 4 E4B (.litertlm) inference with live streaming.
  */
 class LocalLlmEngine(private val context: Context) {
     private var engine: Engine? = null
@@ -47,7 +53,8 @@ class LocalLlmEngine(private val context: Context) {
     private fun createFreshConversation(targetEngine: Engine): Conversation {
         return targetEngine.createConversation(
             ConversationConfig(
-                systemInstruction = Contents.of(systemPrompt)
+                systemInstruction = Contents.of(systemPrompt),
+                thinkingConfig = ThinkingConfig(enableThinking = false)
             )
         )
     }
@@ -63,7 +70,7 @@ class LocalLlmEngine(private val context: Context) {
             val config = EngineConfig(
                 modelPath = file.absolutePath,
                 backend = preferredBackend,
-                maxNumTokens = 4096,
+                maxNumTokens = 2048,
                 cacheDir = context.cacheDir.absolutePath
             )
 
@@ -77,7 +84,7 @@ class LocalLlmEngine(private val context: Context) {
                     val cpuConfig = EngineConfig(
                         modelPath = file.absolutePath,
                         backend = Backend.CPU(),
-                        maxNumTokens = 4096,
+                        maxNumTokens = 2048,
                         cacheDir = context.cacheDir.absolutePath
                     )
                     Engine(cpuConfig).also {
@@ -95,41 +102,86 @@ class LocalLlmEngine(private val context: Context) {
         }
     }
 
-    suspend fun generate(prompt: String, isolatedTurn: Boolean = false): String = withContext(Dispatchers.IO) {
+    suspend fun generateStream(
+        prompt: String,
+        isolatedTurn: Boolean = false,
+        onPartialUpdate: (String) -> Unit = {}
+    ): String = withContext(Dispatchers.IO) {
         val activeEngine = engine
             ?: return@withContext "Offline model abhi load nahi hua hai. Setup tab mein jaakar model Load ya Download karein."
 
-        // For heavy web-search turns, use a fresh short-lived conversation so search context never overflows KV cache
         if (isolatedTurn) {
-            return@withContext runCatching {
-                createFreshConversation(activeEngine).use { tempConv ->
-                    tempConv.sendMessage(Contents.of(prompt)).toString().trim()
-                }
-            }.getOrElse { err ->
-                "Model inference error: ${err.message ?: "Unknown error"}"
+            val tempConv = createFreshConversation(activeEngine)
+            return@withContext try {
+                streamOnce(tempConv, prompt, onPartialUpdate)
+            } finally {
+                runCatching { tempConv.close() }
             }
         }
 
         val conv = conversation ?: createFreshConversation(activeEngine).also { conversation = it }
-        return@withContext try {
-            conv.sendMessage(Contents.of(prompt)).toString().trim()
-        } catch (err: Throwable) {
-            val msg = err.message.orEmpty()
-            if (msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                msg.contains("ContextLimitReached", ignoreCase = true)
-            ) {
-                // Reset conversation and retry cleanly once
-                runCatching { conv.close() }
-                val fresh = createFreshConversation(activeEngine).also { conversation = it }
-                runCatching {
-                    fresh.sendMessage(Contents.of(prompt)).toString().trim()
-                }.getOrElse { retryErr ->
-                    "Model context reset error: ${retryErr.message ?: "Unknown error"}"
+        val firstAttempt = streamOnce(conv, prompt, onPartialUpdate)
+        if (firstAttempt.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+            firstAttempt.contains("ContextLimitReached", ignoreCase = true)
+        ) {
+            runCatching { conv.close() }
+            val fresh = createFreshConversation(activeEngine).also { conversation = it }
+            return@withContext streamOnce(fresh, prompt, onPartialUpdate)
+        }
+        firstAttempt
+    }
+
+    private suspend fun streamOnce(
+        conv: Conversation,
+        prompt: String,
+        onPartialUpdate: (String) -> Unit
+    ): String {
+        val result = withTimeoutOrNull(90_000L) {
+            suspendCancellableCoroutine<String> { cont ->
+                val acc = StringBuilder()
+                val callback = object : MessageCallback {
+                    override fun onMessage(message: Message) {
+                        val chunk = message.toString()
+                        if (chunk.isNotEmpty()) {
+                            acc.append(chunk)
+                            onPartialUpdate(acc.toString())
+                        }
+                    }
+
+                    override fun onDone() {
+                        if (cont.isActive) {
+                            val finalText = acc.toString().trim()
+                            cont.resume(finalText.ifBlank { "Model ne koi output nahi diya. Dobara try karein." })
+                        }
+                    }
+
+                    override fun onError(throwable: Throwable) {
+                        if (cont.isActive) {
+                            val partial = acc.toString().trim()
+                            if (partial.isNotEmpty()) {
+                                cont.resume(partial)
+                            } else {
+                                cont.resume("Model error: ${throwable.message ?: "Unknown error"}")
+                            }
+                        }
+                    }
                 }
-            } else {
-                "Model inference error: ${msg.ifBlank { "Unknown error" }}"
+
+                try {
+                    conv.sendMessageStream(
+                        contents = Contents.of(prompt),
+                        callback = callback,
+                        maxOutputToken = 512,
+                        thinkingConfig = ThinkingConfig(enableThinking = false)
+                    )
+                } catch (err: Throwable) {
+                    if (cont.isActive) {
+                        cont.resume("Model error: ${err.message ?: "Unknown error"}")
+                    }
+                }
             }
         }
+        return result ?: "Response timeout (90s) — CPU slow chal raha hai, Setup mein GPU try karein ya chhota sawal poochein."
     }
 
     fun close() {

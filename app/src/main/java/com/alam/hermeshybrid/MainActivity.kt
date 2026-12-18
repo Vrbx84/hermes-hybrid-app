@@ -355,9 +355,14 @@ fun HermesAppRoot(
                         routingMode = mode
                         lastReplyWasOnline = null
                     },
-                    onSend = { query ->
+                    onSend = { query, onStatus, onPartial ->
                         isOnline = networkMonitor.isOnline()
-                        val resp = router.handleMessage(query, routingMode)
+                        val resp = router.handleMessage(
+                            userMessage = query,
+                            routingMode = routingMode,
+                            onStatusUpdate = onStatus,
+                            onPartialText = onPartial
+                        )
                         lastReplyWasOnline = resp.usedOnlineSearch
                         resp
                     }
@@ -411,13 +416,18 @@ private fun ChatTab(
     messages: MutableList<ChatMessage>,
     routingMode: RoutingMode,
     onRoutingChange: (RoutingMode) -> Unit,
-    onSend: suspend (String) -> com.alam.hermeshybrid.engine.AgentResponse
+    onSend: suspend (
+        String,
+        onStatus: (String) -> Unit,
+        onPartial: (String) -> Unit
+    ) -> com.alam.hermeshybrid.engine.AgentResponse
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val uriHandler = LocalUriHandler.current
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+    var liveStatusText by remember { mutableStateOf("") }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -564,11 +574,16 @@ private fun ChatTab(
         }
 
         if (isThinking) {
-            LinearProgressIndicator(
-                color = AccentCyan,
-                trackColor = CardDark,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-            )
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                if (liveStatusText.isNotBlank()) {
+                    Text(liveStatusText, color = AccentCyan, fontSize = 11.sp, modifier = Modifier.padding(bottom = 2.dp))
+                }
+                LinearProgressIndicator(
+                    color = AccentCyan,
+                    trackColor = CardDark,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         LazyRow(
@@ -614,11 +629,36 @@ private fun ChatTab(
                     val query = inputText.trim()
                     inputText = ""
                     messages.add(ChatMessage("Alam", query))
+                    val botIndex = messages.size
+                    messages.add(ChatMessage("Hermes", "...", "Thinking"))
                     isThinking = true
+                    liveStatusText = "Starting..."
                     scope.launch {
-                        val response = onSend(query)
-                        messages.add(ChatMessage("Hermes", response.text, response.modeLabel, response.sources))
-                        isThinking = false
+                        try {
+                            val response = onSend(
+                                query,
+                                { status ->
+                                    scope.launch(Dispatchers.Main) { liveStatusText = status }
+                                },
+                                { partial ->
+                                    scope.launch(Dispatchers.Main) {
+                                        if (botIndex < messages.size) {
+                                            messages[botIndex] = messages[botIndex].copy(text = partial)
+                                        }
+                                    }
+                                }
+                            )
+                            if (botIndex < messages.size) {
+                                messages[botIndex] = ChatMessage("Hermes", response.text, response.modeLabel, response.sources)
+                            }
+                        } catch (err: Throwable) {
+                            if (botIndex < messages.size) {
+                                messages[botIndex] = ChatMessage("Hermes", "Error: ${err.message ?: "Unknown"}", "Error")
+                            }
+                        } finally {
+                            isThinking = false
+                            liveStatusText = ""
+                        }
                     }
                 },
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = AccentViolet)

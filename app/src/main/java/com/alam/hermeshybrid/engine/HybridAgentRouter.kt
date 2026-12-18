@@ -39,7 +39,9 @@ class HybridAgentRouter(
 
     suspend fun handleMessage(
         userMessage: String,
-        routingMode: RoutingMode = RoutingMode.AUTO
+        routingMode: RoutingMode = RoutingMode.AUTO,
+        onStatusUpdate: (String) -> Unit = {},
+        onPartialText: (String) -> Unit = {}
     ): AgentResponse {
         val trimmed = userMessage.trim()
 
@@ -56,10 +58,11 @@ class HybridAgentRouter(
             RoutingMode.AUTO -> isNetworkAvailable && shouldSearchLiveInAuto(trimmed)
         }
 
-        val memoryContext = memoryManager.buildContextBlock(trimmed).take(450)
-        val skillsContext = skillManager.buildSkillsPrompt().take(350)
+        val memoryContext = memoryManager.buildContextBlock(trimmed).take(400)
+        val skillsContext = skillManager.buildSkillsPrompt().take(300)
 
         val searchResult: LiveSearchResult? = if (shouldUseOnline) {
+            onStatusUpdate("🌐 Searching live internet...")
             val searchPlugin = plugins.get("web_search") as? WebSearchPlugin
             searchPlugin?.searchLive(trimmed)
         } else {
@@ -74,8 +77,7 @@ class HybridAgentRouter(
             if (memoryContext.isNotBlank()) appendLine(memoryContext)
             if (searchResult != null && searchResult.contextText.isNotBlank()) {
                 appendLine("## Live Web Context")
-                // Keep search context compact so local 4096-token KV cache stays fast and never overflows
-                appendLine(searchResult.contextText.take(1600))
+                appendLine(searchResult.contextText.take(1400))
                 appendLine()
                 appendLine("INSTRUCTIONS: Answer Alam directly and naturally in Hinglish/Hindi using the live facts above. Do NOT mention 'Live Web Search Results', do NOT paste raw URLs in your reply, and NEVER say you lack internet or real-time access.")
             }
@@ -83,12 +85,18 @@ class HybridAgentRouter(
             appendLine(trimmed)
         }
 
+        onStatusUpdate(if (shouldUseOnline) "🌐 Generating online reply..." else "📴 Generating offline reply...")
+
         val reply = if (localLlm.loadedModelPath != null) {
-            localLlm.generate(finalPrompt, isolatedTurn = shouldUseOnline)
+            localLlm.generateStream(
+                prompt = finalPrompt,
+                isolatedTurn = shouldUseOnline,
+                onPartialUpdate = onPartialText
+            )
         } else if (searchResult != null && searchResult.contextText.isNotBlank()) {
             searchResult.contextText.take(1500)
         } else {
-            localLlm.generate(finalPrompt, isolatedTurn = false)
+            localLlm.generateStream(finalPrompt, isolatedTurn = false, onPartialUpdate = onPartialText)
         }
 
         val sources = searchResult?.sources.orEmpty()

@@ -2,13 +2,7 @@
  README.md | 33 +++++++++++++++++++++++++++++++--
  1 file changed, 31 insertions(+), 2 deletions(-)
 
-diff --git a/README.md b/README.md
-index 9a0188f..476431b 100644
---- a/README.md
-+++ b/README.md
-@@ -2,14 +2,43 @@
- 
- Hybrid AI Android app with **Offline Gemma 4 E4B (MediaPipe/LiteRT)** + **Online Web Search** + **Memory (Room + Markdown)** + **Skills (`.md`)** + **Plugins**.
+Hybrid AI Android app with **Offline Gemma 4 E4B (MediaPipe/LiteRT)** + **Online Web Search** + **Memory (Room + Markdown)** + **Skills (`.md`)** + **Plugins**.
  
 +## Download & Install (APK)
 +
@@ -48,10 +42,3 @@ index 9a0188f..476431b 100644
 +
 +1. Open this folder in Android Studio, or build with Gradle: `./gradlew assembleRelease`
 +2. The APK is generated under `app/build/outputs/apk/`.
-+
-+## Screenshots
-+
-+<!-- TODO: add app screenshots here, e.g. ![Chat screen](docs/screenshots/chat.png) -->
--- 
-2.43.0
-

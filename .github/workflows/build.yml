@@ -27,6 +27,18 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Setup Persistent Debug Keystore
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
+          else
+            echo "Warning: DEBUG_KEYSTORE_B64 not set; using ephemeral debug keystore"
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon -PappVersionName=1.0.${{ github.run_number }} -PappVersionCode=${{ github.run_number }}
 

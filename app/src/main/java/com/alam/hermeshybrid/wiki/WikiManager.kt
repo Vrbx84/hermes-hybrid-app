@@ -28,7 +28,18 @@ class WikiManager(private val context: Context) {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    private val corePriorityFileNames = listOf(
+        "handover.md", "user_facts.md", "USER.md", "SOUL.md", "projects.md",
+        "hot_cache.md", "index.md", "AGENTS.md", "GEMINI.md", "MEMORY.md",
+        "mere_notes.md", "research_notes.md"
+    )
+
+    private val corePriorityFolders = setOf(
+        "app creator", "sops", "reports", "setup", "proposals", "watchers"
+    )
+
     fun getLocalFolderUri(): String? = prefs.getString("local_folder_uri", null)
+    fun getLocalFolderName(): String = prefs.getString("local_folder_name", "Wiki") ?: "Wiki"
 
     fun saveLocalFolderUri(uri: Uri) {
         prefs.edit().putString("local_folder_uri", uri.toString()).apply()
@@ -49,32 +60,82 @@ class WikiManager(private val context: Context) {
     }
 
     /**
-     * Imports core .md files from the user-picked Android SAF folder into offline wiki_cache/.
+     * Imports .md files from the user-picked Android SAF folder into offline wiki_cache/,
+     * prioritizing root core files & App Creator/ first so large sub-folders never crowd them out.
      */
     suspend fun syncFromLocalFolder(treeUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val root = DocumentFile.fromTreeUri(context, treeUri)
                 ?: error("Cannot access selected folder")
+            val folderName = root.name?.takeIf { it.isNotBlank() } ?: "Wiki"
+            prefs.edit().putString("local_folder_name", folderName).apply()
+
+            val rootChildren = root.listFiles()
+            if (rootChildren.isNotEmpty()) {
+                cacheDir.deleteRecursively()
+                cacheDir.mkdirs()
+            }
+
             var count = 0
-            fun scanDir(dir: DocumentFile, relPrefix: String, depth: Int) {
-                if (depth > 2 || count >= 80) return
-                for (child in dir.listFiles()) {
-                    if (count >= 80) break
+            fun copyDocFile(doc: DocumentFile, relPath: String): Boolean {
+                val dest = File(cacheDir, relPath)
+                dest.parentFile?.mkdirs()
+                return runCatching {
+                    context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+
+            fun scanSubDir(dir: DocumentFile, relPrefix: String, depth: Int, maxTotal: Int) {
+                if (depth > 3 || count >= maxTotal) return
+                val children = dir.listFiles()
+                for (child in children) {
+                    if (count >= maxTotal) break
+                    val name = child.name ?: continue
+                    if (name.startsWith(".")) continue
+                    if (child.isFile && name.endsWith(".md", ignoreCase = true)) {
+                        if (copyDocFile(child, "$relPrefix$name")) count++
+                    }
+                }
+                for (child in children) {
+                    if (count >= maxTotal) break
                     val name = child.name ?: continue
                     if (name.startsWith(".")) continue
                     if (child.isDirectory) {
-                        scanDir(child, "$relPrefix$name/", depth + 1)
-                    } else if (child.isFile && name.endsWith(".md", ignoreCase = true)) {
-                        val dest = File(cacheDir, "$relPrefix$name")
-                        dest.parentFile?.mkdirs()
-                        context.contentResolver.openInputStream(child.uri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        }
-                        count++
+                        scanSubDir(child, "$relPrefix$name/", depth + 1, maxTotal)
                     }
                 }
             }
-            scanDir(root, "", 0)
+
+            // Pass 1: Copy ALL root .md files first (handover.md, index.md, hot_cache.md, USER.md, etc.)
+            for (child in rootChildren) {
+                val name = child.name ?: continue
+                if (name.startsWith(".")) continue
+                if (child.isFile && name.endsWith(".md", ignoreCase = true)) {
+                    if (copyDocFile(child, name)) count++
+                }
+            }
+
+            // Pass 2: Copy priority folders (App Creator/, sops/, reports/, setup/, etc.)
+            for (child in rootChildren) {
+                val name = child.name ?: continue
+                if (child.isDirectory && name.lowercase() in corePriorityFolders) {
+                    scanSubDir(child, "$name/", 1, maxTotal = 160)
+                }
+            }
+
+            // Pass 3: Copy remaining folders up to 240 files total
+            for (child in rootChildren) {
+                if (count >= 240) break
+                val name = child.name ?: continue
+                if (name.startsWith(".")) continue
+                if (child.isDirectory && name.lowercase() !in corePriorityFolders) {
+                    scanSubDir(child, "$name/", 1, maxTotal = 240)
+                }
+            }
+
             count
         }
     }
@@ -154,6 +215,72 @@ class WikiManager(private val context: Context) {
     }
 
     /**
+     * Builds a rich overview from synced core Wiki files (handover, user_facts, projects, App Creator, index)
+     * when the user asks "wiki read karo" or "HermesWIKI folder read karo".
+     */
+    suspend fun getWikiOverview(maxChars: Int = 1850): String = withContext(Dispatchers.IO) {
+        val mdFiles = cacheDir.walkTopDown()
+            .filter { it.isFile && it.extension.equals("md", ignoreCase = true) }
+            .toList()
+        if (mdFiles.isEmpty()) return@withContext ""
+
+        val folderName = getLocalFolderName()
+        val folders = mdFiles.mapNotNull {
+            val rel = it.relativeTo(cacheDir).path
+            if (rel.contains('/')) rel.substringBefore('/') else null
+        }.distinct().sorted().take(12)
+
+        val sb = StringBuilder()
+        sb.appendLine("## Connected Wiki Overview (Folder: $folderName, ${mdFiles.size} notes synced)")
+        if (folders.isNotEmpty()) {
+            sb.appendLine("Folders: ${folders.joinToString(", ")}")
+        }
+
+        val overviewOrder = listOf(
+            "handover.md",
+            "App Creator/HermesHybridApp/hermes_hybrid_app.md",
+            "App Creator/README.md",
+            "projects.md",
+            "user_facts.md",
+            "USER.md",
+            "hot_cache.md",
+            "index.md"
+        )
+
+        for (relPath in overviewOrder) {
+            if (sb.length >= maxChars - 120) break
+            val file = File(cacheDir, relPath)
+            if (!file.exists()) continue
+            val text = runCatching { file.readText() }.getOrDefault("").trim()
+            if (text.isBlank()) continue
+
+            val compact = text.lines()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != "---" }
+                .take(12)
+                .joinToString(" | ")
+            val budget = (maxChars - sb.length - 30).coerceAtMost(420)
+            if (budget > 80) {
+                sb.appendLine("### $relPath")
+                sb.appendLine(compact.take(budget))
+            }
+        }
+
+        // Fallback if none of the standard filenames existed
+        if (sb.lines().size <= 3) {
+            for (file in mdFiles.take(5)) {
+                if (sb.length >= maxChars - 100) break
+                val rel = file.relativeTo(cacheDir).path
+                val excerpt = runCatching { file.readText() }.getOrDefault("")
+                    .replace(Regex("\\s+"), " ").trim().take(280)
+                if (excerpt.isNotBlank()) sb.appendLine("- [$rel]: $excerpt")
+            }
+        }
+
+        sb.toString().trim()
+    }
+
+    /**
      * Searches synced offline wiki_cache/ for relevant snippets matching the user's query.
      */
     suspend fun searchWiki(query: String, maxChars: Int = 700): String = withContext(Dispatchers.IO) {
@@ -162,36 +289,54 @@ class WikiManager(private val context: Context) {
             .toList()
         if (mdFiles.isEmpty()) return@withContext ""
 
-        val terms = query.lowercase()
-            .split(Regex("""\s+"""))
-            .filter { it.length >= 3 }
+        val lower = query.lowercase()
+        val stopWords = setOf(
+            "wiki", "read", "karo", "kar", "lo", "folder", "name", "ka", "ki", "ke",
+            "hai", "hain", "usi", "ko", "sab", "everything", "all", "mera", "mere",
+            "file", "note", "notes", "imported", "import", "kiya", "hu", "hoon", "batao",
+            "dikhao", "padho", "summarize", "summary", "please", "is", "app", "me", "mein",
+            "hermeswiki", "hermes", "and", "the", "for", "from"
+        )
 
-        if (terms.isEmpty()) return@withContext ""
+        val terms = lower
+            .replace(Regex("""[^\p{L}\p{N}\s_-]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 2 && it !in stopWords }
+
+        // If the user asked to read/summarize the wiki/folder in general, return the rich overview!
+        if (terms.isEmpty() || lower.contains("everything") || lower.contains("sab read") ||
+            lower.contains("wiki read") || lower.contains("read wiki") || lower.contains("hermeswiki")
+        ) {
+            return@withContext getWikiOverview(maxChars = maxOf(maxChars, 1750))
+        }
 
         val matches = mutableListOf<Pair<Int, String>>()
         for (file in mdFiles) {
             val text = runCatching { file.readText() }.getOrDefault("")
             if (text.isBlank()) continue
             val lowerText = text.lowercase()
-            val score = terms.count { lowerText.contains(it) } +
-                terms.count { file.name.lowercase().contains(it) } * 2
-            if (score > 0) {
-                val relPath = file.relativeTo(cacheDir).path
+            val relPath = file.relativeTo(cacheDir).path
+            val coreBoost = if (file.name in corePriorityFileNames || relPath.startsWith("App Creator/")) 2 else 0
+            val hitScore = terms.count { lowerText.contains(it) } +
+                terms.count { relPath.lowercase().contains(it) } * 3
+            if (hitScore > 0) {
                 val firstHitIdx = terms.mapNotNull { t ->
                     val idx = lowerText.indexOf(t)
                     if (idx >= 0) idx else null
                 }.minOrNull() ?: 0
                 val start = (firstHitIdx - 80).coerceAtLeast(0)
-                val end = (start + 320).coerceAtMost(text.length)
+                val end = (start + 360).coerceAtMost(text.length)
                 val excerpt = text.substring(start, end).replace("\n", " ").trim()
-                matches.add(score to "[$relPath]: $excerpt")
+                matches.add((hitScore + coreBoost) to "[$relPath]: $excerpt")
             }
         }
 
-        if (matches.isEmpty()) return@withContext ""
+        if (matches.isEmpty()) {
+            return@withContext getWikiOverview(maxChars = maxOf(maxChars, 1400))
+        }
         val sb = StringBuilder()
         sb.appendLine("## Local Wiki Context")
-        for ((_, line) in matches.sortedByDescending { it.first }.take(3)) {
+        for ((_, line) in matches.sortedByDescending { it.first }.take(4)) {
             if (sb.length + line.length > maxChars) break
             sb.appendLine("- $line")
         }

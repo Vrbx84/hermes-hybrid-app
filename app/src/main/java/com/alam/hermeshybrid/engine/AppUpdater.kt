@@ -2,6 +2,9 @@ package com.alam.hermeshybrid.engine
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -162,12 +165,28 @@ class AppUpdater(private val context: Context) {
 
         result.fold(
             onSuccess = { apkFile ->
-                _state.value = _state.value.copy(
-                    downloading = false,
-                    progressPercent = 100,
-                    statusText = "Installing v${info.latestVersion}..."
-                )
                 withContext(Dispatchers.Main) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                        _state.value = _state.value.copy(
+                            downloading = false,
+                            progressPercent = 100,
+                            statusText = "Settings mein 'Install unknown apps' ON karein, phir dobara Update tap karein."
+                        )
+                        val permIntent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${context.packageName}")
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(permIntent)
+                        return@withContext
+                    }
+
+                    _state.value = _state.value.copy(
+                        downloading = false,
+                        progressPercent = 100,
+                        statusText = "Installer khul raha hai (v${info.latestVersion})..."
+                    )
                     val uri = FileProvider.getUriForFile(
                         context,
                         "${context.packageName}.fileprovider",

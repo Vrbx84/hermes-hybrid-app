@@ -54,8 +54,11 @@ import com.alam.hermeshybrid.engine.LocalLlmEngine
 import com.alam.hermeshybrid.engine.ModelDownloader
 import com.alam.hermeshybrid.engine.NetworkMonitor
 import com.alam.hermeshybrid.engine.RoutingMode
+import com.alam.hermeshybrid.memory.ChatHistoryManager
+import com.alam.hermeshybrid.memory.ChatSession
 import com.alam.hermeshybrid.memory.MemoryEntity
 import com.alam.hermeshybrid.memory.MemoryManager
+import com.alam.hermeshybrid.memory.StoredChatMessage
 import com.alam.hermeshybrid.plugins.LocalNotesPlugin
 import com.alam.hermeshybrid.plugins.PluginRegistry
 import com.alam.hermeshybrid.plugins.SourceLink
@@ -68,6 +71,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 // Hermes Dark Palette
 private val BgDark = Color(0xFF0B0E14)
@@ -112,6 +119,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var appUpdater: AppUpdater
     private lateinit var router: HybridAgentRouter
     private lateinit var memoryManager: MemoryManager
+    private lateinit var chatHistory: ChatHistoryManager
     private lateinit var skillManager: SkillManager
     private lateinit var wikiManager: WikiManager
     private lateinit var networkMonitor: NetworkMonitor
@@ -122,6 +130,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         memoryManager = MemoryManager(this)
+        chatHistory = ChatHistoryManager(this)
         skillManager = SkillManager(this)
         wikiManager = WikiManager(this)
         networkMonitor = NetworkMonitor(this)
@@ -151,6 +160,7 @@ class MainActivity : ComponentActivity() {
                     appUpdater = appUpdater,
                     router = router,
                     memoryManager = memoryManager,
+                    chatHistory = chatHistory,
                     skillManager = skillManager,
                     wikiManager = wikiManager,
                     networkMonitor = networkMonitor,
@@ -174,6 +184,7 @@ fun HermesAppRoot(
     appUpdater: AppUpdater,
     router: HybridAgentRouter,
     memoryManager: MemoryManager,
+    chatHistory: ChatHistoryManager,
     skillManager: SkillManager,
     wikiManager: WikiManager,
     networkMonitor: NetworkMonitor,
@@ -193,19 +204,62 @@ fun HermesAppRoot(
     var isModelLoaded by remember { mutableStateOf(false) }
     var useGpu by remember { mutableStateOf(false) }
     var downloadedModels by remember { mutableStateOf(localLlm.listDownloadedModels()) }
-    var wikiStatus by remember { mutableStateOf("${wikiManager.cachedFileCount()} wiki notes cached") }
+    var wikiStatus by remember { mutableStateOf("${wikiManager.cachedFileCount()} wiki notes cached (${wikiManager.getLocalFolderName()})") }
     var isSyncingWiki by remember { mutableStateOf(false) }
     val downloadState by modelDownloader.state.collectAsState()
     val updateState by appUpdater.state.collectAsState()
 
+    val initialSessions = remember { chatHistory.listSessions() }
+    val latestSession = remember { initialSessions.firstOrNull() }
+    var savedSessions by remember { mutableStateOf(initialSessions) }
+    var activeSessionId by remember { mutableStateOf(latestSession?.id ?: UUID.randomUUID().toString()) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+
     val messages = remember {
-        mutableStateListOf(
-            ChatMessage(
-                sender = "Hermes",
-                text = "Namaste Alam! Main Hermes Hybrid hoon.\n• Internet ON: Live Web Search + Local AI\n• Internet OFF: Pure Offline Gemma 4 E4B\n• Setup tab se model load ya download karein.",
-                badge = "System Ready"
-            )
+        mutableStateListOf<ChatMessage>().apply {
+            if (latestSession != null && latestSession.messages.isNotEmpty()) {
+                addAll(latestSession.messages.map { ChatMessage(it.sender, it.text, it.badge, it.sources) })
+            } else {
+                add(
+                    ChatMessage(
+                        sender = "Hermes",
+                        text = "Namaste Alam! Main Hermes Hybrid hoon.\n• Internet ON: Live Web Search + Local AI\n• Internet OFF: Pure Offline Gemma 4 E4B\n• Setup tab se model load ya download karein.",
+                        badge = "System Ready"
+                    )
+                )
+            }
+        }
+    }
+
+    fun buildTurnsFromMessages(msgs: List<ChatMessage>): List<Pair<String, String>> {
+        val pairs = mutableListOf<Pair<String, String>>()
+        var pendingUser: String? = null
+        for (m in msgs) {
+            if (m.sender == "Alam") {
+                pendingUser = m.text
+            } else if (m.sender == "Hermes" && pendingUser != null && m.text.isNotBlank() && m.text != "...") {
+                pairs.add(pendingUser to m.text)
+                pendingUser = null
+            }
+        }
+        return pairs
+    }
+
+    fun persistCurrentChat() {
+        val hasUserMsg = messages.any { it.sender == "Alam" && it.text.isNotBlank() }
+        if (!hasUserMsg) return
+        val stored = messages
+            .filter { it.text.isNotBlank() && it.text != "..." }
+            .map { StoredChatMessage(it.sender, it.text, it.badge, it.sources) }
+        if (stored.isEmpty()) return
+        val session = ChatSession(
+            id = activeSessionId,
+            title = chatHistory.makeTitle(stored),
+            updatedAt = System.currentTimeMillis(),
+            messages = stored
         )
+        chatHistory.saveSession(session)
+        savedSessions = chatHistory.listSessions()
     }
 
     fun refreshAndLoad(targetFile: File?) {
@@ -247,7 +301,7 @@ fun HermesAppRoot(
                 wikiStatus = "Syncing local wiki folder..."
                 val res = wikiManager.syncFromLocalFolder(treeUri)
                 wikiStatus = res.fold(
-                    onSuccess = { count -> "Synced $count wiki notes from phone folder" },
+                    onSuccess = { count -> "Synced $count wiki notes (${wikiManager.getLocalFolderName()})" },
                     onFailure = { err -> "Folder sync error: ${err.message}" }
                 )
                 isSyncingWiki = false
@@ -274,6 +328,7 @@ fun HermesAppRoot(
     }
 
     LaunchedEffect(Unit) {
+        router.restoreHistory(buildTurnsFromMessages(messages))
         isOnline = networkMonitor.isOnline()
         refreshAndLoad(localLlm.findAvailableModel())
         if (isOnline) {
@@ -335,8 +390,24 @@ fun HermesAppRoot(
                         else -> "● Offline Mode"
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(CardDark)
+                                .border(1.dp, BorderDark, RoundedCornerShape(50))
+                                .clickable {
+                                    savedSessions = chatHistory.listSessions()
+                                    showHistoryDialog = true
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("🕒 ${savedSessions.size}", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
                         IconButton(
                             onClick = {
+                                persistCurrentChat()
+                                activeSessionId = UUID.randomUUID().toString()
                                 router.clearHistory()
                                 messages.clear()
                                 messages.add(
@@ -347,6 +418,7 @@ fun HermesAppRoot(
                                     )
                                 )
                                 lastReplyWasOnline = null
+                                currentTab = AppTab.CHAT
                             },
                             modifier = Modifier.size(30.dp)
                         ) {
@@ -452,6 +524,7 @@ fun HermesAppRoot(
                         lastReplyWasOnline = null
                     },
                     onStopGeneration = { localLlm.stopGeneration() },
+                    onPersistChat = { persistCurrentChat() },
                     onSend = { query, onStatus, onPartial ->
                         isOnline = networkMonitor.isOnline()
                         val resp = router.handleMessage(
@@ -528,6 +601,95 @@ fun HermesAppRoot(
             }
         }
     }
+
+    if (showHistoryDialog) {
+        val fmt = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
+        AlertDialog(
+            onDismissRequest = { showHistoryDialog = false },
+            containerColor = SurfaceDark,
+            titleContentColor = TextPrimary,
+            textContentColor = TextPrimary,
+            title = { Text("Chat History (${savedSessions.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                if (savedSessions.isEmpty()) {
+                    Text("Abhi koi purani chat save nahi hai.", color = TextSecondary, fontSize = 13.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(savedSessions, key = { it.id }) { session ->
+                            val isCurrent = session.id == activeSessionId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isCurrent) AccentViolet.copy(alpha = 0.22f) else CardDark)
+                                    .border(1.dp, if (isCurrent) AccentViolet else BorderDark, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        persistCurrentChat()
+                                        activeSessionId = session.id
+                                        messages.clear()
+                                        messages.addAll(
+                                            session.messages.map { ChatMessage(it.sender, it.text, it.badge, it.sources) }
+                                        )
+                                        router.restoreHistory(buildTurnsFromMessages(messages))
+                                        lastReplyWasOnline = null
+                                        currentTab = AppTab.CHAT
+                                        showHistoryDialog = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        session.title,
+                                        color = if (isCurrent) AccentCyan else TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${fmt.format(Date(session.updatedAt))} • ${session.messages.size} msgs",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        chatHistory.deleteSession(session.id)
+                                        savedSessions = chatHistory.listSessions()
+                                        if (session.id == activeSessionId) {
+                                            activeSessionId = UUID.randomUUID().toString()
+                                            router.clearHistory()
+                                            messages.clear()
+                                            messages.add(
+                                                ChatMessage(
+                                                    sender = "Hermes",
+                                                    text = "Nayi chat shuru ho gayi hai, Alam! Poochiye kya kaam hai?",
+                                                    badge = "New Chat"
+                                                )
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete chat", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHistoryDialog = false }) {
+                    Text("Close", color = AccentCyan)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -536,6 +698,7 @@ private fun ChatTab(
     routingMode: RoutingMode,
     onRoutingChange: (RoutingMode) -> Unit,
     onStopGeneration: () -> Unit,
+    onPersistChat: () -> Unit,
     onSend: suspend (
         String,
         onStatus: (String) -> Unit,
@@ -801,6 +964,7 @@ private fun ChatTab(
                                 isThinking = false
                                 liveStatusText = ""
                                 activeJob = null
+                                onPersistChat()
                             }
                         }
                     },

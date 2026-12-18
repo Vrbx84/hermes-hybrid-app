@@ -72,20 +72,34 @@ class HybridAgentRouter(
     )
 
     private val wikiKeywords = listOf(
-        "wiki", "mere wiki", "mera wiki", "khatauni", "khasra", "gata", "khata",
+        "wiki", "mere wiki", "mera wiki", "hermeswiki", "khatauni", "khasra", "gata", "khata",
         "voter list", "kansapatti", "bhivani", "raigarh", "family tree", "registry",
-        "vaad", "handover", "mere notes"
+        "vaad", "handover", "mere notes", "imported folder", "folder read"
+    )
+
+    private val wikiContinuationMarkers = listOf(
+        "everything", "sab", "all", "read", "padho", "poora", "poore", "summary", "summarize"
     )
 
     // Rolling last 4 turns so follow-ups ("bas itna hi?", "aur batao") & topic pivots stay in context
     private val recentHistory = mutableListOf<Pair<String, String>>()
     private var lastSearchResult: LiveSearchResult? = null
     private var lastTopicQuery: String = ""
+    private var lastTurnWasWiki: Boolean = false
 
     fun clearHistory() {
         recentHistory.clear()
         lastSearchResult = null
         lastTopicQuery = ""
+        lastTurnWasWiki = false
+    }
+
+    fun restoreHistory(turns: List<Pair<String, String>>) {
+        recentHistory.clear()
+        recentHistory.addAll(turns.takeLast(6))
+        lastSearchResult = null
+        lastTopicQuery = turns.lastOrNull()?.first.orEmpty()
+        lastTurnWasWiki = wikiKeywords.any { lastTopicQuery.lowercase().contains(it) }
     }
 
     suspend fun handleMessage(
@@ -136,8 +150,20 @@ class HybridAgentRouter(
         } else {
             trimmed
         }
-        val wikiMaxChars = if (intent == TurnIntent.WIKI_LOOKUP) 1200 else 450
+        val wikiMaxChars = if (intent == TurnIntent.WIKI_LOOKUP) 1850 else 450
         val wikiContext = wikiManager.searchWiki(wikiQuery, maxChars = wikiMaxChars)
+
+        if (intent == TurnIntent.WIKI_LOOKUP && wikiManager.cachedFileCount() == 0 && !shouldUseOnline) {
+            val noWikiReply = "Abhi app ke andar koi Wiki folder ya notes sync nahi hain. Setup tab mein jaakar 'Connect Phone Wiki Folder' ya 'Sync Wiki from GitHub' tap karein."
+            recentHistory.add(trimmed to noWikiReply)
+            if (recentHistory.size > 6) recentHistory.removeAt(0)
+            lastTurnWasWiki = true
+            return AgentResponse(
+                text = noWikiReply,
+                usedOnlineSearch = false,
+                modeLabel = "📖 Wiki Empty"
+            )
+        }
 
         val searchResult: LiveSearchResult? = if (shouldUseOnline) {
             if (intent == TurnIntent.EXPAND_FOLLOWUP && lastSearchResult != null && lastSearchResult!!.contextText.isNotBlank()) {
@@ -190,6 +216,12 @@ class HybridAgentRouter(
                         "List the actual topics/hashtags as short bullet points or numbered items. " +
                         "NEVER give generic advice like 'check Google Trends or Aaj Tak', NEVER say 'main check kar raha hoon', NEVER paste raw URLs, and NEVER invent trends."
                 )
+            } else if (intent == TurnIntent.WIKI_LOOKUP) {
+                appendLine(
+                    "RULES: Alam's Wiki folder (${wikiManager.getLocalFolderName()}) IS CONNECTED and loaded in Local Wiki Context above. " +
+                        "Summarize or answer directly from those synced Wiki files in natural Hinglish (active focus, recent handover, projects/apps, and key records). " +
+                        "NEVER ask Alam which file to read, NEVER pretend the folder is missing, and NEVER repeat the user prompt."
+                )
             } else if (intent == TurnIntent.CASUAL_OR_META) {
                 appendLine(
                     "RULES: Alam is giving feedback, greeting, or asking to clarify/reformat. Reply directly, honestly, and briefly in Hinglish based on Recent Conversation."
@@ -226,6 +258,8 @@ class HybridAgentRouter(
                 recentHistory.removeAt(0)
             }
         }
+        lastTurnWasWiki = (intent == TurnIntent.WIKI_LOOKUP) ||
+            (intent == TurnIntent.EXPAND_FOLLOWUP && lastTurnWasWiki)
 
         val sources = searchResult?.sources.orEmpty()
         val label = if (shouldUseOnline) "🌐 Online" else if (wikiContext.isNotBlank()) "📖 Offline + Wiki" else "📴 Offline"
@@ -245,7 +279,9 @@ class HybridAgentRouter(
         ) {
             return TurnIntent.MEMORY_RECALL
         }
-        if (wikiKeywords.any { lower.contains(it) }) {
+        if (wikiKeywords.any { lower.contains(it) } ||
+            (lastTurnWasWiki && wikiContinuationMarkers.any { lower.contains(it) })
+        ) {
             return TurnIntent.WIKI_LOOKUP
         }
         val cleanNoPunct = lower.replace(Regex("""[?!.,]+"""), "").trim()

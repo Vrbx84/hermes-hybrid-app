@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Neural Ring -->
+    <path
+        android:pathData="M54,22 A32,32 0 1,1 53.9,22 Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#8B5CF6"
+        android:fillColor="#00000000" />
+    <!-- Left Wing / Pillar of H -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M34,34 L42,34 L42,74 L34,74 Z" />
+    <!-- Right Wing / Pillar of H -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M66,34 L74,34 L74,74 L66,74 Z" />
+    <!-- Hermes Winged Crossbar -->
+    <path
+        android:fillColor="#8B5CF6"
+        android:pathData="M42,50 L66,50 L66,58 L42,58 Z" />
+    <!-- Center Spark Node -->
+    <path
+        android:fillColor="#F3F4F6"
+        android:pathData="M54,48 L58,54 L54,60 L50,54 Z" />
+    <!-- Speed Wing Accents -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M24,42 L34,46 L34,50 L26,47 Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M84,42 L74,46 L74,50 L82,47 Z" />
+</vector>

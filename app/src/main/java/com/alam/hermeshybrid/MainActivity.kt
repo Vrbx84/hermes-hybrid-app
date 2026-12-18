@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,8 +16,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -30,12 +33,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alam.hermeshybrid.engine.DownloadState
 import com.alam.hermeshybrid.engine.HybridAgentRouter
 import com.alam.hermeshybrid.engine.LocalLlmEngine
+import com.alam.hermeshybrid.engine.ModelDownloader
 import com.alam.hermeshybrid.engine.NetworkMonitor
 import com.alam.hermeshybrid.engine.RoutingMode
 import com.alam.hermeshybrid.memory.MemoryEntity
@@ -59,6 +65,7 @@ private val AccentViolet = Color(0xFF8B5CF6)
 private val AccentCyan = Color(0xFF38BDF8)
 private val OnlineGreen = Color(0xFF10B981)
 private val OfflineAmber = Color(0xFFF59E0B)
+private val ErrorRed = Color(0xFFEF4444)
 private val TextPrimary = Color(0xFFF3F4F6)
 private val TextSecondary = Color(0xFF9CA3AF)
 
@@ -87,6 +94,7 @@ enum class AppTab(val label: String) {
 
 class MainActivity : ComponentActivity() {
     private lateinit var localLlm: LocalLlmEngine
+    private lateinit var modelDownloader: ModelDownloader
     private lateinit var router: HybridAgentRouter
     private lateinit var memoryManager: MemoryManager
     private lateinit var skillManager: SkillManager
@@ -101,6 +109,7 @@ class MainActivity : ComponentActivity() {
         skillManager = SkillManager(this)
         networkMonitor = NetworkMonitor(this)
         localLlm = LocalLlmEngine(this)
+        modelDownloader = ModelDownloader()
 
         registry = PluginRegistry().apply {
             register(WebSearchPlugin())
@@ -119,6 +128,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = HermesDarkColors) {
                 HermesAppRoot(
                     localLlm = localLlm,
+                    modelDownloader = modelDownloader,
                     router = router,
                     memoryManager = memoryManager,
                     skillManager = skillManager,
@@ -131,6 +141,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        modelDownloader.cancel()
         localLlm.close()
     }
 }
@@ -138,6 +149,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun HermesAppRoot(
     localLlm: LocalLlmEngine,
+    modelDownloader: ModelDownloader,
     router: HybridAgentRouter,
     memoryManager: MemoryManager,
     skillManager: SkillManager,
@@ -152,12 +164,13 @@ fun HermesAppRoot(
     var isOnline by remember { mutableStateOf(networkMonitor.isOnline()) }
     var modelStatus by remember { mutableStateOf("Checking model...") }
     var isModelLoaded by remember { mutableStateOf(false) }
+    val downloadState by modelDownloader.state.collectAsState()
 
     val messages = remember {
         mutableStateListOf(
             ChatMessage(
                 sender = "Hermes",
-                text = "Namaste Alam! Main Hermes Hybrid hoon.\n• Internet ON: Live Web Search + Local AI\n• Internet OFF: Pure Offline Gemma 4 E4B\n• `/remember <baat>` se memory save karein ya Setup tab se model import karein.",
+                text = "Namaste Alam! Main Hermes Hybrid hoon.\n• Internet ON: Live Web Search + Local AI\n• Internet OFF: Pure Offline Gemma 4 E4B\n• Setup tab se aap Gemma 4 E4B model seedhe app ke andar download kar sakte hain.",
                 badge = "System Ready"
             )
         )
@@ -198,7 +211,7 @@ fun HermesAppRoot(
             modelStatus = if (res.isSuccess) "Ready: ${modelFile.name}" else "Load failed"
         } else {
             isModelLoaded = false
-            modelStatus = "No model loaded (Import in Setup)"
+            modelStatus = "No model (Download in Setup)"
         }
     }
 
@@ -218,16 +231,20 @@ fun HermesAppRoot(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(AccentViolet.copy(alpha = 0.2f))
+                                .background(BgDark)
                                 .border(1.dp, AccentViolet, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("H", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                                contentDescription = "Hermes Logo",
+                                modifier = Modifier.size(34.dp)
+                            )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -242,7 +259,6 @@ fun HermesAppRoot(
                         }
                     }
 
-                    // Network pill
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -312,7 +328,29 @@ fun HermesAppRoot(
                 AppTab.SETUP -> SetupTab(
                     modelStatus = modelStatus,
                     isOnline = isOnline,
+                    downloadState = downloadState,
                     plugins = registry.listAvailable(isOnline = true),
+                    onDownloadModel = { url, fileName, token ->
+                        scope.launch {
+                            val res = modelDownloader.downloadModel(
+                                url = url,
+                                destDir = localLlm.defaultModelDir(),
+                                fileName = fileName,
+                                bearerToken = token
+                            )
+                            res.onSuccess { downloadedFile ->
+                                modelStatus = "Loading ${downloadedFile.name}..."
+                                val loadRes = localLlm.loadModel(downloadedFile.absolutePath)
+                                isModelLoaded = loadRes.isSuccess
+                                modelStatus = if (loadRes.isSuccess) {
+                                    "Ready: ${downloadedFile.name}"
+                                } else {
+                                    "Load error: ${loadRes.exceptionOrNull()?.message}"
+                                }
+                            }
+                        }
+                    },
+                    onCancelDownload = { modelDownloader.cancel() },
                     onImportModel = { modelPicker.launch(arrayOf("*/*")) }
                 )
             }
@@ -337,7 +375,6 @@ private fun ChatTab(
             .imePadding()
             .padding(horizontal = 12.dp)
     ) {
-        // Routing Mode Selector
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -366,7 +403,6 @@ private fun ChatTab(
             }
         }
 
-        // Chat List
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -427,7 +463,6 @@ private fun ChatTab(
             )
         }
 
-        // Quick Prompts
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(vertical = 4.dp)
@@ -442,7 +477,6 @@ private fun ChatTab(
             }
         }
 
-        // Input Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -627,14 +661,26 @@ private fun SkillsTab(skillManager: SkillManager) {
 private fun SetupTab(
     modelStatus: String,
     isOnline: Boolean,
+    downloadState: DownloadState,
     plugins: List<com.alam.hermeshybrid.plugins.Plugin>,
+    onDownloadModel: (url: String, fileName: String, token: String) -> Unit,
+    onCancelDownload: () -> Unit,
     onImportModel: () -> Unit
 ) {
+    val defaultTaskUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it-web.task"
+    val defaultLitertUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
+
+    var modelUrl by remember { mutableStateOf(defaultTaskUrl) }
+    var hfToken by remember { mutableStateOf("") }
+
     Column(
-        modifier = Modifier.fillMaxSize().padding(14.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Model & Plugins Setup", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+        Text("Model Download & Plugins", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
 
         Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -644,18 +690,80 @@ private fun SetupTab(
                     Text("Offline Model (Gemma 4 E4B)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 }
                 Text("Status: $modelStatus", color = TextSecondary, fontSize = 12.sp)
-                Button(
+
+                // Preset Chips
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = modelUrl == defaultTaskUrl,
+                        onClick = { modelUrl = defaultTaskUrl },
+                        label = { Text("Gemma 4 E4B (.task ~2.8GB)", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = modelUrl == defaultLitertUrl,
+                        onClick = { modelUrl = defaultLitertUrl },
+                        label = { Text("LiteRT (.litertlm ~3.3GB)", fontSize = 11.sp) }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = modelUrl,
+                    onValueChange = { modelUrl = it },
+                    label = { Text("Model Download URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = hfToken,
+                    onValueChange = { hfToken = it },
+                    label = { Text("HF Token (Optional, gated models ke liye)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (downloadState.isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { downloadState.progressPercent / 100f },
+                        color = AccentCyan,
+                        trackColor = SurfaceDark,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(downloadState.statusText, color = AccentCyan, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cancel Download", color = ErrorRed)
+                    }
+                } else {
+                    Button(
+                        enabled = isOnline && modelUrl.isNotBlank(),
+                        onClick = {
+                            val fileName = modelUrl.substringAfterLast('/').substringBefore('?')
+                                .ifBlank { "gemma-4-e4b.task" }
+                            onDownloadModel(modelUrl, fileName, hfToken)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentViolet),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isOnline) "Download Model in App" else "Internet ON karein download ke liye")
+                    }
+                }
+
+                if (downloadState.error != null) {
+                    Text(downloadState.error, color = ErrorRed, fontSize = 12.sp)
+                } else if (!downloadState.isDownloading && downloadState.statusText.isNotBlank()) {
+                    Text(downloadState.statusText, color = OnlineGreen, fontSize = 12.sp)
+                }
+
+                HorizontalDivider(color = BorderDark, modifier = Modifier.padding(vertical = 4.dp))
+
+                OutlinedButton(
                     onClick = onImportModel,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Import .task / .litertlm Model File")
+                    Text("Ya Phone Storage se Import karein (.task / .litertlm)", color = AccentCyan, fontSize = 12.sp)
                 }
-                Text(
-                    "Phone ke Downloads folder se apni Gemma 4 E4B model file seedhe select karein — app ise automatic copy karke load kar lega.",
-                    color = TextSecondary,
-                    fontSize = 11.sp
-                )
             }
         }
 

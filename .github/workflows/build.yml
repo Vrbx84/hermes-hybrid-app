@@ -1,9 +1,12 @@
-name: Build Android Debug APK
+name: Build & Release Android APK
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -27,8 +30,22 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload Debug APK
+      - name: Prepare Release APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk HermesHybrid-v1.0.${{ github.run_number }}-debug.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Hermes Hybrid v1.0.${{ github.run_number }}
+          body: |
+            Hermes Hybrid AI Android APK (Offline Gemma 4 E4B + Online Search + Memory + Skills + Plugins).
+            Download the `.apk` below and install directly on your phone.
+          make_latest: true
+          files: HermesHybrid-v1.0.${{ github.run_number }}-debug.apk
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: hermes-hybrid-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: HermesHybrid-v1.0.${{ github.run_number }}-debug.apk

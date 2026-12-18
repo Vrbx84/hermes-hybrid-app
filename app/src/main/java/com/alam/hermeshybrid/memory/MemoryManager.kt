@@ -25,6 +25,10 @@ class MemoryManager(private val context: Context) {
         return matches.ifEmpty { dao.getRecent(limit) }
     }
 
+    suspend fun getAllRecent(limit: Int = 50): List<MemoryEntity> = dao.getRecent(limit)
+
+    suspend fun deleteMemory(id: Long) = dao.deleteById(id)
+
     suspend fun buildContextBlock(query: String): String {
         val items = recall(query, limit = 5)
         if (items.isEmpty()) return ""

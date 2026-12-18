@@ -72,8 +72,14 @@ class HybridAgentRouter(
             appendLine(trimmed)
         }
 
-        val reply = localLlm.generate(finalPrompt)
-        val label = if (shouldUseOnline) "Hybrid (Online Search + Gemma)" else "Offline (Gemma 4 E4B)"
+        val reply = if (localLlm.loadedModelPath != null) {
+            localLlm.generate(finalPrompt)
+        } else if (shouldUseOnline && webContext.isNotBlank()) {
+            "🌐 **Online Search Result:**\n$webContext\n\n*(Offline Gemma 4 E4B model load karne ke liye Setup tab se `.task` ya `.litertlm` file import karein.)*"
+        } else {
+            localLlm.generate(finalPrompt)
+        }
+        val label = if (shouldUseOnline) "Hybrid (Online + Local)" else "Offline (Gemma 4 E4B)"
         return AgentResponse(text = reply, usedOnlineSearch = shouldUseOnline, modeLabel = label)
     }
 

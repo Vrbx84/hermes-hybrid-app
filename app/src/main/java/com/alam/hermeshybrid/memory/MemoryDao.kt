@@ -15,4 +15,7 @@ interface MemoryDao {
 
     @Query("SELECT * FROM memories ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 10): List<MemoryEntity>
+
+    @Query("DELETE FROM memories WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

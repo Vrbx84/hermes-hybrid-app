@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +32,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -158,22 +161,50 @@ fun HermesAppRoot(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
 
     var currentTab by remember { mutableStateOf(AppTab.CHAT) }
     var routingMode by remember { mutableStateOf(RoutingMode.AUTO) }
     var isOnline by remember { mutableStateOf(networkMonitor.isOnline()) }
-    var modelStatus by remember { mutableStateOf("Checking model...") }
+    var shortModelStatus by remember { mutableStateOf("Checking model...") }
+    var detailedModelError by remember { mutableStateOf<String?>(null) }
     var isModelLoaded by remember { mutableStateOf(false) }
+    var useGpu by remember { mutableStateOf(false) }
+    var downloadedModels by remember { mutableStateOf(localLlm.listDownloadedModels()) }
     val downloadState by modelDownloader.state.collectAsState()
 
     val messages = remember {
         mutableStateListOf(
             ChatMessage(
                 sender = "Hermes",
-                text = "Namaste Alam! Main Hermes Hybrid hoon.\n• Internet ON: Live Web Search + Local AI\n• Internet OFF: Pure Offline Gemma 4 E4B\n• Setup tab se aap Gemma 4 E4B model seedhe app ke andar download kar sakte hain.",
+                text = "Namaste Alam! Main Hermes Hybrid hoon.\n• Internet ON: Live Web Search + Local AI\n• Internet OFF: Pure Offline Gemma 4 E4B\n• Setup tab se model load ya download karein.",
                 badge = "System Ready"
             )
         )
+    }
+
+    fun refreshAndLoad(targetFile: File?) {
+        downloadedModels = localLlm.listDownloadedModels()
+        if (targetFile == null) {
+            isModelLoaded = false
+            shortModelStatus = "No model (Download in Setup)"
+            detailedModelError = null
+            return
+        }
+        scope.launch {
+            shortModelStatus = "Loading ${targetFile.name}..."
+            detailedModelError = null
+            val res = localLlm.loadModel(targetFile.absolutePath, useGpu = useGpu)
+            isModelLoaded = res.isSuccess
+            if (res.isSuccess) {
+                shortModelStatus = "Ready (${localLlm.activeBackendName}): ${targetFile.name}"
+                detailedModelError = null
+            } else {
+                shortModelStatus = "Load failed (check Setup)"
+                detailedModelError = res.exceptionOrNull()?.message ?: "Unknown engine error"
+            }
+        }
     }
 
     val modelPicker = rememberLauncherForActivityResult(
@@ -181,21 +212,14 @@ fun HermesAppRoot(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                modelStatus = "Importing model..."
+                shortModelStatus = "Importing model..."
                 val imported = withContext(Dispatchers.IO) {
                     copyUriToModelsDir(context, uri, localLlm.defaultModelDir())
                 }
                 if (imported != null) {
-                    modelStatus = "Loading ${imported.name}..."
-                    val res = localLlm.loadModel(imported.absolutePath)
-                    isModelLoaded = res.isSuccess
-                    modelStatus = if (res.isSuccess) {
-                        "Ready: ${imported.name}"
-                    } else {
-                        "Load error: ${res.exceptionOrNull()?.message}"
-                    }
+                    refreshAndLoad(imported)
                 } else {
-                    modelStatus = "Import failed"
+                    shortModelStatus = "Import failed"
                 }
             }
         }
@@ -203,20 +227,12 @@ fun HermesAppRoot(
 
     LaunchedEffect(Unit) {
         isOnline = networkMonitor.isOnline()
-        val modelFile = localLlm.findAvailableModel()
-        if (modelFile != null) {
-            modelStatus = "Loading ${modelFile.name}..."
-            val res = localLlm.loadModel(modelFile.absolutePath)
-            isModelLoaded = res.isSuccess
-            modelStatus = if (res.isSuccess) "Ready: ${modelFile.name}" else "Load failed"
-        } else {
-            isModelLoaded = false
-            modelStatus = "No model (Download in Setup)"
-        }
+        refreshAndLoad(localLlm.findAvailableModel())
     }
 
     Scaffold(
         containerColor = BgDark,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier.fillMaxSize(),
         topBar = {
             Column(
@@ -250,7 +266,7 @@ fun HermesAppRoot(
                         Column {
                             Text("Hermes Hybrid", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text(
-                                modelStatus,
+                                shortModelStatus,
                                 color = if (isModelLoaded) OnlineGreen else OfflineAmber,
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -278,32 +294,34 @@ fun HermesAppRoot(
             }
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = SurfaceDark,
-                tonalElevation = 0.dp,
-                modifier = Modifier.navigationBarsPadding()
-            ) {
-                AppTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = currentTab == tab,
-                        onClick = { currentTab = tab },
-                        icon = {
-                            val labelChar = when (tab) {
-                                AppTab.CHAT -> "💬"
-                                AppTab.MEMORY -> "🧠"
-                                AppTab.SKILLS -> "⚡"
-                                AppTab.SETUP -> "⚙️"
-                            }
-                            Text(labelChar, fontSize = 16.sp)
-                        },
-                        label = { Text(tab.label, fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = AccentCyan,
-                            selectedTextColor = AccentCyan,
-                            indicatorColor = AccentViolet.copy(alpha = 0.25f),
-                            unselectedTextColor = TextSecondary
+            if (!isKeyboardOpen) {
+                NavigationBar(
+                    containerColor = SurfaceDark,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.navigationBarsPadding()
+                ) {
+                    AppTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentTab == tab,
+                            onClick = { currentTab = tab },
+                            icon = {
+                                val labelChar = when (tab) {
+                                    AppTab.CHAT -> "💬"
+                                    AppTab.MEMORY -> "🧠"
+                                    AppTab.SKILLS -> "⚡"
+                                    AppTab.SETUP -> "⚙️"
+                                }
+                                Text(labelChar, fontSize = 16.sp)
+                            },
+                            label = { Text(tab.label, fontSize = 11.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = AccentCyan,
+                                selectedTextColor = AccentCyan,
+                                indicatorColor = AccentViolet.copy(alpha = 0.25f),
+                                unselectedTextColor = TextSecondary
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -312,6 +330,9 @@ fun HermesAppRoot(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
+                .clipToBounds()
         ) {
             when (currentTab) {
                 AppTab.CHAT -> ChatTab(
@@ -326,8 +347,24 @@ fun HermesAppRoot(
                 AppTab.MEMORY -> MemoryTab(memoryManager = memoryManager)
                 AppTab.SKILLS -> SkillsTab(skillManager = skillManager)
                 AppTab.SETUP -> SetupTab(
-                    modelStatus = modelStatus,
+                    shortModelStatus = shortModelStatus,
+                    detailedModelError = detailedModelError,
                     isOnline = isOnline,
+                    useGpu = useGpu,
+                    onToggleGpu = { gpu ->
+                        useGpu = gpu
+                        refreshAndLoad(localLlm.findAvailableModel())
+                    },
+                    downloadedModels = downloadedModels,
+                    activeModelPath = localLlm.loadedModelPath,
+                    onLoadModelFile = { file -> refreshAndLoad(file) },
+                    onDeleteModelFile = { file ->
+                        if (localLlm.loadedModelPath == file.absolutePath) {
+                            localLlm.close()
+                        }
+                        file.delete()
+                        refreshAndLoad(localLlm.findAvailableModel())
+                    },
                     downloadState = downloadState,
                     plugins = registry.listAvailable(isOnline = true),
                     onDownloadModel = { url, fileName, token ->
@@ -339,14 +376,7 @@ fun HermesAppRoot(
                                 bearerToken = token
                             )
                             res.onSuccess { downloadedFile ->
-                                modelStatus = "Loading ${downloadedFile.name}..."
-                                val loadRes = localLlm.loadModel(downloadedFile.absolutePath)
-                                isModelLoaded = loadRes.isSuccess
-                                modelStatus = if (loadRes.isSuccess) {
-                                    "Ready: ${downloadedFile.name}"
-                                } else {
-                                    "Load error: ${loadRes.exceptionOrNull()?.message}"
-                                }
+                                refreshAndLoad(downloadedFile)
                             }
                         }
                     },
@@ -366,17 +396,23 @@ private fun ChatTab(
     onSend: suspend (String) -> com.alam.hermeshybrid.engine.AgentResponse
 ) {
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .imePadding()
             .padding(horizontal = 12.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             RoutingMode.entries.forEach { mode ->
@@ -404,7 +440,11 @@ private fun ChatTab(
         }
 
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 6.dp)
         ) {
@@ -659,18 +699,25 @@ private fun SkillsTab(skillManager: SkillManager) {
 
 @Composable
 private fun SetupTab(
-    modelStatus: String,
+    shortModelStatus: String,
+    detailedModelError: String?,
     isOnline: Boolean,
+    useGpu: Boolean,
+    onToggleGpu: (Boolean) -> Unit,
+    downloadedModels: List<File>,
+    activeModelPath: String?,
+    onLoadModelFile: (File) -> Unit,
+    onDeleteModelFile: (File) -> Unit,
     downloadState: DownloadState,
     plugins: List<com.alam.hermeshybrid.plugins.Plugin>,
     onDownloadModel: (url: String, fileName: String, token: String) -> Unit,
     onCancelDownload: () -> Unit,
     onImportModel: () -> Unit
 ) {
-    val defaultTaskUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it-web.task"
     val defaultLitertUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
+    val gpuLitertUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it-gpu.litertlm"
 
-    var modelUrl by remember { mutableStateOf(defaultTaskUrl) }
+    var modelUrl by remember { mutableStateOf(defaultLitertUrl) }
     var hfToken by remember { mutableStateOf("") }
 
     Column(
@@ -687,21 +734,45 @@ private fun SetupTab(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Settings, contentDescription = null, tint = AccentCyan)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Offline Model (Gemma 4 E4B)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text("Offline Model (Gemma 4 E4B LiteRT-LM)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 }
-                Text("Status: $modelStatus", color = TextSecondary, fontSize = 12.sp)
+                Text("Status: $shortModelStatus", color = TextSecondary, fontSize = 12.sp)
+
+                if (detailedModelError != null) {
+                    Text(
+                        detailedModelError,
+                        color = ErrorRed,
+                        fontSize = 11.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // CPU / GPU Backend selector
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !useGpu,
+                        onClick = { onToggleGpu(false) },
+                        label = { Text("CPU (Stable)", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = useGpu,
+                        onClick = { onToggleGpu(true) },
+                        label = { Text("GPU (Fast)", fontSize = 11.sp) }
+                    )
+                }
 
                 // Preset Chips
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
-                        selected = modelUrl == defaultTaskUrl,
-                        onClick = { modelUrl = defaultTaskUrl },
-                        label = { Text("Gemma 4 E4B (.task ~2.8GB)", fontSize = 11.sp) }
-                    )
-                    FilterChip(
                         selected = modelUrl == defaultLitertUrl,
                         onClick = { modelUrl = defaultLitertUrl },
-                        label = { Text("LiteRT (.litertlm ~3.3GB)", fontSize = 11.sp) }
+                        label = { Text("Gemma 4 E4B (.litertlm ~3.3GB)", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = modelUrl == gpuLitertUrl,
+                        onClick = { modelUrl = gpuLitertUrl },
+                        label = { Text("Gemma 4 E4B GPU", fontSize = 11.sp) }
                     )
                 }
 
@@ -716,7 +787,7 @@ private fun SetupTab(
                 OutlinedTextField(
                     value = hfToken,
                     onValueChange = { hfToken = it },
-                    label = { Text("HF Token (Optional, gated models ke liye)") },
+                    label = { Text("HF Token (Optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -740,7 +811,7 @@ private fun SetupTab(
                         enabled = isOnline && modelUrl.isNotBlank(),
                         onClick = {
                             val fileName = modelUrl.substringAfterLast('/').substringBefore('?')
-                                .ifBlank { "gemma-4-e4b.task" }
+                                .ifBlank { "gemma-4-E4B-it.litertlm" }
                             onDownloadModel(modelUrl, fileName, hfToken)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AccentViolet),
@@ -762,7 +833,40 @@ private fun SetupTab(
                     onClick = onImportModel,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Ya Phone Storage se Import karein (.task / .litertlm)", color = AccentCyan, fontSize = 12.sp)
+                    Text("Ya Phone Storage se Import karein (.litertlm)", color = AccentCyan, fontSize = 12.sp)
+                }
+            }
+        }
+
+        // Downloaded Models List
+        Text("Downloaded Models (${downloadedModels.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+        if (downloadedModels.isEmpty()) {
+            Text("Abhi koi model file nahi hai.", color = TextSecondary, fontSize = 12.sp)
+        } else {
+            downloadedModels.forEach { file ->
+                val isLoaded = activeModelPath == file.absolutePath
+                val sizeMb = file.length() / (1024L * 1024L)
+                Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(file.name, color = if (isLoaded) OnlineGreen else TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("${sizeMb} MB${if (isLoaded) " • Loaded" else ""}", color = TextSecondary, fontSize = 11.sp)
+                        }
+                        Row {
+                            if (!isLoaded) {
+                                TextButton(onClick = { onLoadModelFile(file) }) {
+                                    Text("Load", color = AccentCyan)
+                                }
+                            }
+                            IconButton(onClick = { onDeleteModelFile(file) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Model", tint = TextSecondary)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -798,7 +902,7 @@ private fun SetupTab(
 
 private fun copyUriToModelsDir(context: android.content.Context, uri: Uri, modelsDir: File): File? {
     return runCatching {
-        var fileName = "gemma_model.task"
+        var fileName = "gemma_model.litertlm"
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (cursor.moveToFirst() && nameIdx >= 0) {

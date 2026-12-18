@@ -55,8 +55,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
 
-    // MediaPipe Tasks GenAI (LiteRT LLM Inference for Gemma 4 E4B)
-    implementation("com.google.mediapipe:tasks-genai:0.10.22")
+    // LiteRT-LM Android SDK (Supports Gemma 4 E4B .litertlm models natively)
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
 
     // Room Database (Local Memory)
     implementation("androidx.room:room-runtime:2.6.1")

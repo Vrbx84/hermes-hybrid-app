@@ -1,8 +1,14 @@
 package com.alam.hermeshybrid.engine
 
 import com.alam.hermeshybrid.memory.MemoryManager
+import com.alam.hermeshybrid.plugins.LiveSearchResult
 import com.alam.hermeshybrid.plugins.PluginRegistry
+import com.alam.hermeshybrid.plugins.SourceLink
+import com.alam.hermeshybrid.plugins.WebSearchPlugin
 import com.alam.hermeshybrid.skills.SkillManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class RoutingMode {
     AUTO,
@@ -13,11 +19,12 @@ enum class RoutingMode {
 data class AgentResponse(
     val text: String,
     val usedOnlineSearch: Boolean,
-    val modeLabel: String
+    val modeLabel: String,
+    val sources: List<SourceLink> = emptyList()
 )
 
 /**
- * Routes requests between Online Search + Local Model (Hybrid) and Pure Offline Gemma 4 E4B.
+ * Routes requests between Live Online Search + Local Gemma 4 E4B (Hybrid) and Pure Offline Gemma 4 E4B.
  */
 class HybridAgentRouter(
     private val networkMonitor: NetworkMonitor,
@@ -26,9 +33,8 @@ class HybridAgentRouter(
     private val skillManager: SkillManager,
     private val plugins: PluginRegistry
 ) {
-    private val onlineTriggerKeywords = listOf(
-        "latest", "news", "trend", "today", "price", "weather",
-        "search", "online", "ताज़ा", "खबर", "ट्रेंड", "आज", "कीमत", "सर्च"
+    private val casualGreetings = setOf(
+        "hi", "hello", "hey", "hii", "namaste", "salam", "ok", "okay", "thanks", "thank you", "bye"
     )
 
     suspend fun handleMessage(
@@ -37,7 +43,6 @@ class HybridAgentRouter(
     ): AgentResponse {
         val trimmed = userMessage.trim()
 
-        // Direct slash commands for quick memory/notes/skills
         if (trimmed.startsWith("/remember ", ignoreCase = true)) {
             val fact = trimmed.removePrefix("/remember ").trim()
             val res = memoryManager.saveFact("remember", fact, "user_fact")
@@ -48,25 +53,30 @@ class HybridAgentRouter(
         val shouldUseOnline = when (routingMode) {
             RoutingMode.FORCE_ONLINE -> isNetworkAvailable
             RoutingMode.FORCE_OFFLINE -> false
-            RoutingMode.AUTO -> isNetworkAvailable && needsOnlineContext(trimmed)
+            RoutingMode.AUTO -> isNetworkAvailable && shouldSearchLiveInAuto(trimmed)
         }
 
         val memoryContext = memoryManager.buildContextBlock(trimmed)
         val skillsContext = skillManager.buildSkillsPrompt()
 
-        val webContext = if (shouldUseOnline) {
-            val searchPlugin = plugins.get("web_search")
-            searchPlugin?.execute(trimmed).orEmpty()
+        val searchResult: LiveSearchResult? = if (shouldUseOnline) {
+            val searchPlugin = plugins.get("web_search") as? WebSearchPlugin
+            searchPlugin?.searchLive(trimmed)
         } else {
-            ""
+            null
         }
 
+        val todayStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+
         val finalPrompt = buildString {
+            appendLine("Current date & time: $todayStr")
             if (skillsContext.isNotBlank()) appendLine(skillsContext)
             if (memoryContext.isNotBlank()) appendLine(memoryContext)
-            if (webContext.isNotBlank()) {
-                appendLine("## Live Online Search Results")
-                appendLine(webContext)
+            if (searchResult != null && searchResult.contextText.isNotBlank()) {
+                appendLine("## REAL-TIME INTERNET SEARCH RESULTS (Fetched right now)")
+                appendLine(searchResult.contextText)
+                appendLine()
+                appendLine("IMPORTANT INSTRUCTION: You ARE connected to the live internet through the real-time search results above. Answer Alam directly and accurately using these live results. NEVER say 'I do not have real-time/internet access' or ask Alam to check Google/Twitter himself.")
             }
             appendLine("## User Request (Alam)")
             appendLine(trimmed)
@@ -74,17 +84,31 @@ class HybridAgentRouter(
 
         val reply = if (localLlm.loadedModelPath != null) {
             localLlm.generate(finalPrompt)
-        } else if (shouldUseOnline && webContext.isNotBlank()) {
-            "🌐 **Online Search Result:**\n$webContext\n\n*(Offline Gemma 4 E4B model load karne ke liye Setup tab se `.litertlm` file Load ya Download karein.)*"
+        } else if (searchResult != null && searchResult.contextText.isNotBlank()) {
+            "🌐 **Live Web Search Result:**\n${searchResult.contextText.take(1500)}"
         } else {
             localLlm.generate(finalPrompt)
         }
-        val label = if (shouldUseOnline) "Hybrid (Online + Local)" else "Offline (Gemma 4 E4B)"
-        return AgentResponse(text = reply, usedOnlineSearch = shouldUseOnline, modeLabel = label)
+
+        val sources = searchResult?.sources.orEmpty()
+        val label = if (shouldUseOnline) {
+            "Live Hybrid (${sources.size} sources + Gemma)"
+        } else {
+            "Offline (Gemma 4 E4B)"
+        }
+
+        return AgentResponse(
+            text = reply,
+            usedOnlineSearch = shouldUseOnline,
+            modeLabel = label,
+            sources = sources
+        )
     }
 
-    private fun needsOnlineContext(query: String): Boolean {
-        val lower = query.lowercase()
-        return query.length > 120 || onlineTriggerKeywords.any { lower.contains(it) }
+    private fun shouldSearchLiveInAuto(query: String): Boolean {
+        val lower = query.lowercase().trim()
+        if (lower in casualGreetings) return false
+        if (lower.startsWith("mera memory") || lower.startsWith("my memory")) return false
+        return lower.length >= 4
     }
 }

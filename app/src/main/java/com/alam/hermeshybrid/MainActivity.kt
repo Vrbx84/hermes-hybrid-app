@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +52,7 @@ import com.alam.hermeshybrid.memory.MemoryEntity
 import com.alam.hermeshybrid.memory.MemoryManager
 import com.alam.hermeshybrid.plugins.LocalNotesPlugin
 import com.alam.hermeshybrid.plugins.PluginRegistry
+import com.alam.hermeshybrid.plugins.SourceLink
 import com.alam.hermeshybrid.plugins.WebSearchPlugin
 import com.alam.hermeshybrid.skills.Skill
 import com.alam.hermeshybrid.skills.SkillManager
@@ -85,7 +87,8 @@ private val HermesDarkColors = darkColorScheme(
 data class ChatMessage(
     val sender: String,
     val text: String,
-    val badge: String? = null
+    val badge: String? = null,
+    val sources: List<SourceLink> = emptyList()
 )
 
 enum class AppTab(val label: String) {
@@ -397,6 +400,7 @@ private fun ChatTab(
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val uriHandler = LocalUriHandler.current
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
 
@@ -489,6 +493,31 @@ private fun ChatTab(
                                 )
                             }
                             Text(msg.text, color = TextPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+                            if (msg.sources.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("Sources:", fontSize = 10.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(msg.sources) { source ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(SurfaceDark)
+                                                .border(1.dp, AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                                .clickable { runCatching { uriHandler.openUri(source.url) } }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                "🔗 ${source.title.take(28)}",
+                                                color = AccentCyan,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -549,7 +578,7 @@ private fun ChatTab(
                     isThinking = true
                     scope.launch {
                         val response = onSend(query)
-                        messages.add(ChatMessage("Hermes", response.text, response.modeLabel))
+                        messages.add(ChatMessage("Hermes", response.text, response.modeLabel, response.sources))
                         isThinking = false
                     }
                 },

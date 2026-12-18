@@ -35,16 +35,49 @@ class HybridAgentRouter(
     private val wikiManager: WikiManager,
     private val plugins: PluginRegistry
 ) {
+    private enum class TurnIntent {
+        MEMORY_RECALL,
+        WIKI_LOOKUP,
+        CASUAL_OR_META,
+        EXPAND_FOLLOWUP,
+        TOPIC_PIVOT,
+        NEW_QUERY
+    }
+
     private val casualGreetings = setOf(
-        "hi", "hello", "hey", "hii", "namaste", "salam", "ok", "okay", "thanks", "thank you", "bye"
+        "hi", "hello", "hey", "hii", "namaste", "salam", "assalamualaikum",
+        "ok", "okay", "thik hai", "theek hai", "hmm", "accha", "achha", "acha",
+        "thanks", "thank you", "shukriya", "bye", "good morning", "good night",
+        "kaun ho", "tum kaun ho", "who are you"
     )
 
-    private val followUpMarkers = listOf(
-        "bas itna", "itna hi", "aur batao", "aur?", "detail", "more", "explain", "next",
-        "isk", "uske", "ispar", "uspar", "kyu", "kyon", "kaise", "kiska", "kiski", "kaun"
+    private val metaOrClarifyMarkers = listOf(
+        "confuse", "confused", "galat", "bakwas", "samjha nahi", "samajh nahi",
+        "kya matlab", "matlab", "aisa kyun", "aisa reply", "kyun bola",
+        "hindi mein", "hinglish mein", "english mein", "short mein", "bullet",
+        "seedha batao", "theek se", "thik se", "dobara batao", "sorry"
     )
 
-    // Rolling last 4 turns so follow-ups ("bas itna hi?", "aur batao") always stay in context
+    private val expandMarkers = listOf(
+        "bas itna", "itna hi", "aur batao", "aur?", "aur kya", "more", "explain",
+        "detail", "details", "vistar", "ispar", "uspar", "iske baare", "uske baare",
+        "inme se", "top 10", "top 15", "number 1", "number 2", "1st", "2nd", "3rd",
+        "pehla", "doosra", "teesra", "kaun kaun", "naam batao", "list do"
+    )
+
+    private val pivotSubjectKeywords = listOf(
+        "twitter", "youtube", "instagram", "insta", "reddit", "facebook", "google",
+        "cricket", "ipl", "ai", "tech", "politics", "bollywood", "sports",
+        "stock", "crypto", "bitcoin", "weather", "news", "india", "up ", "delhi", "kuwait"
+    )
+
+    private val wikiKeywords = listOf(
+        "wiki", "mere wiki", "mera wiki", "khatauni", "khasra", "gata", "khata",
+        "voter list", "kansapatti", "bhivani", "raigarh", "family tree", "registry",
+        "vaad", "handover", "mere notes"
+    )
+
+    // Rolling last 4 turns so follow-ups ("bas itna hi?", "aur batao") & topic pivots stay in context
     private val recentHistory = mutableListOf<Pair<String, String>>()
     private var lastSearchResult: LiveSearchResult? = null
     private var lastTopicQuery: String = ""
@@ -62,6 +95,7 @@ class HybridAgentRouter(
         onPartialText: (String) -> Unit = {}
     ): AgentResponse {
         val trimmed = userMessage.trim()
+        val lower = trimmed.lowercase()
 
         if (trimmed.startsWith("/remember ", ignoreCase = true)) {
             val fact = trimmed.removePrefix("/remember ").trim()
@@ -69,28 +103,51 @@ class HybridAgentRouter(
             return AgentResponse(res, usedOnlineSearch = false, modeLabel = "Memory Saved")
         }
 
-        val isFollowUp = isFollowUpMessage(trimmed)
+        val intent = classifyTurn(lower)
         val isNetworkAvailable = networkMonitor.isOnline()
+        val explicitOnline = lower.contains("online") || lower.contains("internet") || lower.contains("web search")
+
         val shouldUseOnline = when (routingMode) {
-            RoutingMode.FORCE_ONLINE -> isNetworkAvailable
+            RoutingMode.FORCE_ONLINE -> isNetworkAvailable && intent != TurnIntent.MEMORY_RECALL
             RoutingMode.FORCE_OFFLINE -> false
-            RoutingMode.AUTO -> isNetworkAvailable && shouldSearchLiveInAuto(trimmed, isFollowUp)
+            RoutingMode.AUTO -> isNetworkAvailable && when (intent) {
+                TurnIntent.MEMORY_RECALL, TurnIntent.CASUAL_OR_META -> explicitOnline
+                TurnIntent.WIKI_LOOKUP -> explicitOnline
+                TurnIntent.EXPAND_FOLLOWUP -> lastSearchResult != null || explicitOnline
+                TurnIntent.TOPIC_PIVOT -> lower.isNotEmpty()
+                TurnIntent.NEW_QUERY -> lower.length >= 3
+            }
         }
 
-        val memoryContext = memoryManager.buildContextBlock(trimmed).take(250)
+        val memoryContext = if (intent == TurnIntent.MEMORY_RECALL) {
+            val allMem = memoryManager.getAllRecent(10)
+            if (allMem.isEmpty()) "Abhi koi saved memory nahi hai."
+            else buildString {
+                appendLine("## Saved Memories (Alam)")
+                allMem.forEach { appendLine("- ${it.key}: ${it.content}") }
+            }
+        } else {
+            memoryManager.buildContextBlock(trimmed).take(250)
+        }
+
         val skillsContext = skillManager.buildSkillsPrompt().take(200)
-        val wikiQuery = if (isFollowUp && lastTopicQuery.isNotBlank()) "$lastTopicQuery $trimmed" else trimmed
-        val wikiContext = wikiManager.searchWiki(wikiQuery, maxChars = 500)
+        val wikiQuery = if (intent == TurnIntent.EXPAND_FOLLOWUP && lastTopicQuery.isNotBlank()) {
+            "$lastTopicQuery $trimmed"
+        } else {
+            trimmed
+        }
+        val wikiMaxChars = if (intent == TurnIntent.WIKI_LOOKUP) 1200 else 450
+        val wikiContext = wikiManager.searchWiki(wikiQuery, maxChars = wikiMaxChars)
 
         val searchResult: LiveSearchResult? = if (shouldUseOnline) {
-            if (isFollowUp && lastSearchResult != null && lastSearchResult!!.contextText.isNotBlank()) {
-                // Reuse the rich live context from the ongoing topic so "bas itna hi?" expands directly on the full list
+            if (intent == TurnIntent.EXPAND_FOLLOWUP && lastSearchResult != null && lastSearchResult!!.contextText.isNotBlank()) {
+                // Reuse the rich live context ONLY for true drill-down follow-ups ("aur batao", "bas itna hi?")
                 lastSearchResult
             } else {
                 onStatusUpdate("🌐 Searching live internet...")
                 val searchPlugin = plugins.get("web_search") as? WebSearchPlugin
-                val searchQuery = if (isFollowUp && lastTopicQuery.isNotBlank()) {
-                    "$lastTopicQuery $trimmed"
+                val searchQuery = if (intent == TurnIntent.TOPIC_PIVOT && lastTopicQuery.isNotBlank()) {
+                    buildPivotSearchQuery(lastTopicQuery, trimmed)
                 } else {
                     trimmed
                 }
@@ -100,15 +157,14 @@ class HybridAgentRouter(
                 }
             }
         } else {
-            if (!isFollowUp) lastTopicQuery = trimmed
+            if (intent == TurnIntent.NEW_QUERY || intent == TurnIntent.WIKI_LOOKUP) {
+                lastTopicQuery = trimmed
+            }
             null
         }
 
-        if (!isFollowUp && lastTopicQuery.isBlank()) {
-            lastTopicQuery = trimmed
-        }
-
         val todayStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+        val webContextBudget = if (intent == TurnIntent.EXPAND_FOLLOWUP) 1900 else 1650
 
         val finalPrompt = buildString {
             appendLine("Current date & time: $todayStr")
@@ -117,24 +173,34 @@ class HybridAgentRouter(
             if (wikiContext.isNotBlank()) appendLine(wikiContext)
 
             if (recentHistory.isNotEmpty()) {
-                appendLine("## Recent Conversation (Continue from this context)")
+                appendLine("## Recent Conversation")
                 recentHistory.takeLast(4).forEach { (u, a) ->
                     appendLine("Alam: ${u.take(140)}")
-                    appendLine("Hermes: ${a.take(260)}")
+                    appendLine("Hermes: ${a.take(320)}")
                 }
                 appendLine()
             }
 
             if (searchResult != null && searchResult.contextText.isNotBlank()) {
                 appendLine("## Live Web Context")
-                appendLine(searchResult.contextText.take(1100))
+                appendLine(searchResult.contextText.take(webContextBudget))
                 appendLine()
-                appendLine("INSTRUCTIONS: Continue the conversation naturally in Hinglish/Hindi. If Alam asks a follow-up (like 'bas itna hi?' or 'aur batao'), expand with MORE details/items from the Live Web Context and Recent Conversation above. Do NOT mention 'Live Web Search Results', do NOT paste raw URLs, and NEVER say you lack internet access.")
+                appendLine(
+                    "RULES: Answer Alam directly in natural Hinglish using ONLY the concrete trends, hashtags, headlines, and facts in Live Web Context above. " +
+                        "List the actual topics/hashtags as short bullet points or numbered items. " +
+                        "NEVER give generic advice like 'check Google Trends or Aaj Tak', NEVER say 'main check kar raha hoon', NEVER paste raw URLs, and NEVER invent trends."
+                )
+            } else if (intent == TurnIntent.CASUAL_OR_META) {
+                appendLine(
+                    "RULES: Alam is giving feedback, greeting, or asking to clarify/reformat. Reply directly, honestly, and briefly in Hinglish based on Recent Conversation."
+                )
             } else {
-                appendLine("INSTRUCTIONS: Continue the conversation naturally in Hinglish/Hindi using Recent Conversation and Local Wiki Context above.")
+                appendLine(
+                    "RULES: Answer Alam directly in natural Hinglish using Relevant Memory, Local Wiki Context, and Recent Conversation above. Do not invent facts."
+                )
             }
 
-            appendLine("## Current Question (Alam)")
+            appendLine("## Current Message (Alam)")
             appendLine(trimmed)
         }
 
@@ -172,19 +238,42 @@ class HybridAgentRouter(
         )
     }
 
-    private fun isFollowUpMessage(query: String): Boolean {
-        val lower = query.lowercase().trim()
-        if (recentHistory.isEmpty()) return false
-        val wordCount = lower.split(Regex("""\s+""")).size
-        return wordCount <= 4 || followUpMarkers.any { lower.contains(it) }
+    private fun classifyTurn(lower: String): TurnIntent {
+        if (lower.startsWith("mera memory") || lower.startsWith("my memory") ||
+            lower.contains("kya yaad hai") || lower.contains("memory dikhao") ||
+            lower.contains("saved memory")
+        ) {
+            return TurnIntent.MEMORY_RECALL
+        }
+        if (wikiKeywords.any { lower.contains(it) }) {
+            return TurnIntent.WIKI_LOOKUP
+        }
+        val cleanNoPunct = lower.replace(Regex("""[?!.,]+"""), "").trim()
+        if (cleanNoPunct in casualGreetings || metaOrClarifyMarkers.any { lower.contains(it) }) {
+            return TurnIntent.CASUAL_OR_META
+        }
+        if (recentHistory.isNotEmpty()) {
+            val hasPivotSubject = pivotSubjectKeywords.any { lower.contains(it) }
+            val words = lower.replace(Regex("""[?!.,]+"""), "").split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (!hasPivotSubject && expandMarkers.any { lower.contains(it) }) {
+                return TurnIntent.EXPAND_FOLLOWUP
+            }
+            val hasPivotConnector = words.any { it in setOf("par", "pe", "mein", "me", "ka", "ki", "ke", "wala", "wali") }
+            if (words.size == 1 || (words.size <= 4 && hasPivotConnector)) {
+                return TurnIntent.TOPIC_PIVOT
+            }
+        }
+        return TurnIntent.NEW_QUERY
     }
 
-    private fun shouldSearchLiveInAuto(query: String, isFollowUp: Boolean): Boolean {
-        val lower = query.lowercase().trim()
-        if (lower in casualGreetings) return false
-        if (lower.startsWith("mera memory") || lower.startsWith("my memory")) return false
-        if (lower.startsWith("wiki ") || lower.contains("mere wiki") || lower.contains("mera wiki")) return false
-        if (isFollowUp && lastSearchResult == null) return false
-        return lower.length >= 4
+    private fun buildPivotSearchQuery(previousQuery: String, pivot: String): String {
+        val prevLower = previousQuery.lowercase()
+        val pivotLower = pivot.lowercase()
+        return when {
+            (prevLower.contains("trend") || prevLower.contains("viral") || prevLower.contains("social media")) &&
+                !pivotLower.contains("trend") -> "$pivot trend"
+            prevLower.contains("news") && !pivotLower.contains("news") -> "$pivot news"
+            else -> "$previousQuery $pivot"
+        }
     }
 }

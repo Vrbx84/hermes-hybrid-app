@@ -39,11 +39,18 @@ android {
     androidResources {
         noCompress += listOf("tflite", "task", "litertlm", "bin")
     }
+
+    packaging {
+        jniLibs {
+            pickFirsts.add("**/liblitertlm_jni.so")
+        }
+    }
 }
 
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        freeCompilerArgs.addAll("-Xskip-metadata-version-check")
     }
 }
 
@@ -63,6 +70,7 @@ dependencies {
     implementation("androidx.room:room-runtime:2.7.1")
     implementation("androidx.room:room-ktx:2.7.1")
     ksp("androidx.room:room-compiler:2.7.1")
+    ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0")
 
     // OkHttp & Coroutines (Online Web Search + Model Downloader)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

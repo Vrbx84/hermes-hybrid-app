@@ -32,15 +32,21 @@ jobs:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            echo "$DEBUG_KEYSTORE_B64" | base64 -d > debug.keystore
             mkdir -p "$HOME/.android"
-            echo "$DEBUG_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
+            cp debug.keystore "$HOME/.android/debug.keystore"
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA256:"
           else
             echo "Warning: DEBUG_KEYSTORE_B64 not set; using ephemeral debug keystore"
           fi
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon -PappVersionName=1.0.${{ github.run_number }} -PappVersionCode=${{ github.run_number }}
+
+      - name: Verify APK Signing Certificate
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
 
       - name: Prepare Release APK
         run: cp app/build/outputs/apk/debug/app-debug.apk HermesHybrid-v1.0.${{ github.run_number }}-debug.apk

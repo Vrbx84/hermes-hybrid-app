@@ -304,13 +304,13 @@ class WikiManager(private val context: Context) {
 
         val lower = query.lowercase()
         val stopWords = setOf(
-            "wiki", "read", "karo", "kar", "lo", "folder", "name", "ka", "ki", "ke",
+            "wiki", "read", "karo", "kar", "lo", "folder", "name", "naam", "ka", "ki", "ke",
             "hai", "hain", "usi", "ko", "sab", "everything", "all", "mera", "mere",
             "file", "note", "notes", "imported", "import", "kiya", "hu", "hoon", "batao",
             "dikhao", "padho", "summarize", "summary", "please", "is", "app", "me", "mein",
             "hermeswiki", "hermes", "and", "the", "for", "from", "search", "karna", "ye",
             "nahi", "isi", "usme", "isme", "dekho", "dhundho", "dhoondho", "khojo", "find",
-            "check", "village", "gaon"
+            "check", "village", "gaon", "deep", "record", "records", "entry", "entries"
         )
 
         // Preserve \p{M} so Hindi matras (ा, ि, ी, ु, ू, े, ै, ो, ौ, ं, ्) are NOT stripped!
@@ -332,7 +332,7 @@ class WikiManager(private val context: Context) {
             .filter { it.any { ch -> ch in 'a'..'z' } }
             .mapNotNull { term ->
                 val skel = romToSkeleton(term)
-                if (skel.length >= 3 || term == "ali") skel else null
+                if (term.length >= 4 || skel.length >= 3 || term == "ali") skel else null
             }
             .distinct()
 
@@ -354,7 +354,7 @@ class WikiManager(private val context: Context) {
             val lines = text.lines()
             val lineScores = mutableListOf<Pair<Int, Int>>() // (lineIndex, score)
 
-            val needSkeletonScan = latinSkeletons.isNotEmpty() && text.length < 550_000 && !phraseHit
+            val needSkeletonScan = latinSkeletons.isNotEmpty() && text.length < 2_500_000 && !phraseHit
             val firstCharsForSkel = if (needSkeletonScan) {
                 latinSkeletons.map { it.first() }.toSet()
             } else emptySet()
@@ -365,17 +365,18 @@ class WikiManager(private val context: Context) {
                     if (line.isBlank()) continue
                     val lLower = line.lowercase()
                     var lScore = 0
-                    if (phraseCandidates.any { it.length >= 4 && lLower.contains(it) }) lScore += 15
+                    if (phraseCandidates.any { it.length >= 4 && lLower.contains(it) }) lScore += 18
                     lScore += expandedTerms.count { lLower.contains(it) } * 3
 
-                    if (lScore == 0 && needSkeletonScan && line.any { it in '\u0900'..'\u097F' } &&
+                    if (needSkeletonScan && line.any { it in '\u0900'..'\u097F' } &&
                         line.any { ch -> mappedFirstChar(ch) in firstCharsForSkel }
                     ) {
                         val devWords = line.split(Regex("""[^\p{L}\p{M}]+""")).filter { it.length >= 2 }
                         val devSkeletons = devWords.map { devToSkeleton(it) }
                         val skelMatches = latinSkeletons.count { target -> devSkeletons.any { it == target } }
-                        if (skelMatches >= minOf(2, latinSkeletons.size) && (latinSkeletons.size > 1 || latinSkeletons[0].length >= 3)) {
-                            lScore += skelMatches * 4
+                        val minRequired = if (latinSkeletons.size >= 2) 2 else 1
+                        if (skelMatches >= minRequired) {
+                            lScore += skelMatches * 7
                             skeletonLineHits++
                         }
                     }
@@ -385,10 +386,10 @@ class WikiManager(private val context: Context) {
                 }
             }
 
-            val totalScore = (if (phraseHit) 20 else 0) +
+            val totalScore = (if (phraseHit) 25 else 0) +
                 termHits * 3 +
                 pathHits * 4 +
-                skeletonLineHits * 4 +
+                skeletonLineHits * 6 +
                 (if (file.name in corePriorityFileNames || relPath.startsWith("family_trees/") || relPath.startsWith("voter_lists/") || relPath.startsWith("App Creator/")) 2 else 0)
 
             if (totalScore > 0 && lineScores.isNotEmpty()) {
@@ -396,13 +397,13 @@ class WikiManager(private val context: Context) {
                 val chosenWindows = mutableListOf<String>()
                 val usedCenters = mutableListOf<Int>()
                 for ((centerIdx, _) in topLines) {
-                    if (chosenWindows.size >= 2) break
+                    if (chosenWindows.size >= 3) break
                     if (usedCenters.any { kotlin.math.abs(it - centerIdx) <= 6 }) continue
                     usedCenters.add(centerIdx)
                     val from = (centerIdx - 2).coerceAtLeast(0)
                     val to = (centerIdx + 4).coerceAtMost(lines.lastIndex)
                     val block = lines.subList(from, to + 1).joinToString(" | ").replace(Regex("\\s+"), " ").trim()
-                    if (block.isNotBlank()) chosenWindows.add(block.take(420))
+                    if (block.isNotBlank()) chosenWindows.add(block.take(460))
                 }
                 if (chosenWindows.isNotEmpty()) {
                     matches.add(FileMatch(totalScore, relPath, chosenWindows))
@@ -447,8 +448,17 @@ class WikiManager(private val context: Context) {
             "family" to listOf("परिवार"),
             "tree" to listOf("पेड़"),
             "asgar" to listOf("असगर", "असग़र"),
+            "arsad" to listOf("अरसद", "अरशद", "अर्शद"),
+            "arshad" to listOf("अरशद", "अरसद", "अर्शद"),
+            "mo" to listOf("मो", "मो.", "मो०", "मो0", "मोहम्मद"),
+            "mohd" to listOf("मोहम्मद", "मो", "मो.", "मो०", "मो0"),
+            "moosa" to listOf("मूसा"),
+            "musa" to listOf("मूसा"),
             "ali" to listOf("अली"),
             "असगर" to listOf("asgar"),
+            "अरसद" to listOf("arsad", "arshad"),
+            "अरशद" to listOf("arshad", "arsad"),
+            "मूसा" to listOf("moosa", "musa"),
             "अली" to listOf("ali"),
             "कंसापट्टी" to listOf("kansapatti"),
             "भिवनी" to listOf("bhivani"),

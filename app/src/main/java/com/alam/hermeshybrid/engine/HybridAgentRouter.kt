@@ -81,7 +81,7 @@ class HybridAgentRouter(
         "everything", "sab", "all", "read", "padho", "poora", "poore", "summary", "summarize",
         "isi me", "isi mein", "usme", "usmein", "isme", "ismein", "ye nahi", "folder me",
         "folder mein", "village me", "village mein", "gaon", "search karo", "search karna",
-        "dhundho", "dhoondho", "khojo", "dekho", "check karo", "name hai"
+        "dhundho", "dhoondho", "khojo", "dekho", "check karo", "name hai", "deep search"
     )
 
     // Rolling last 4 turns so follow-ups ("bas itna hi?", "aur batao") & topic pivots stay in context
@@ -177,7 +177,7 @@ class HybridAgentRouter(
         } else {
             trimmed
         }
-        val wikiMaxChars = if (intent == TurnIntent.WIKI_LOOKUP) 1850 else 450
+        val wikiMaxChars = if (intent == TurnIntent.WIKI_LOOKUP) 2200 else 450
         val wikiContext = wikiManager.searchWiki(wikiQuery, maxChars = wikiMaxChars)
 
         if (intent == TurnIntent.WIKI_LOOKUP && wikiManager.cachedFileCount() == 0 && !shouldUseOnline) {
@@ -347,13 +347,13 @@ class HybridAgentRouter(
 
     private fun extractWikiSearchSubject(raw: String): String {
         val fillers = setOf(
-            "wiki", "read", "karo", "kar", "lo", "folder", "name", "ka", "ki", "ke",
+            "wiki", "read", "karo", "kar", "lo", "folder", "name", "naam", "ka", "ki", "ke",
             "hai", "hain", "usi", "ko", "sab", "everything", "all", "mera", "mere",
             "file", "note", "notes", "imported", "import", "kiya", "hu", "hoon", "batao",
             "dikhao", "padho", "summarize", "summary", "please", "is", "app", "me", "mein",
             "hermeswiki", "hermes", "and", "the", "for", "from", "search", "karna", "ye",
             "nahi", "isi", "usme", "isme", "dekho", "dhundho", "dhoondho", "khojo", "find",
-            "check", "village", "gaon"
+            "check", "village", "gaon", "deep", "record", "records", "entry", "entries"
         )
         return raw.lowercase()
             .replace(Regex("""[^\p{L}\p{M}\p{N}\s_-]"""), " ")

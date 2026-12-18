@@ -16,7 +16,22 @@ android {
         versionName = (project.findProperty("appVersionName") as? String) ?: "1.0.11"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ciKeystore = rootProject.file("debug.keystore")
+            if (ciKeystore.exists()) {
+                storeFile = ciKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

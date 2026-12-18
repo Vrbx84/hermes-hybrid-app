@@ -72,7 +72,8 @@ dependencies {
     ksp("androidx.room:room-compiler:2.7.1")
     ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0")
 
-    // OkHttp & Coroutines (Online Web Search + Model Downloader)
+    // OkHttp & Coroutines (Online Web Search + Model Downloader + GitHub Wiki Sync)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 }

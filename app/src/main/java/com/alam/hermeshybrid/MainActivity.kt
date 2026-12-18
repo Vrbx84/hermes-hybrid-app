@@ -1,5 +1,6 @@
 package com.alam.hermeshybrid
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -57,6 +58,7 @@ import com.alam.hermeshybrid.plugins.SourceLink
 import com.alam.hermeshybrid.plugins.WebSearchPlugin
 import com.alam.hermeshybrid.skills.Skill
 import com.alam.hermeshybrid.skills.SkillManager
+import com.alam.hermeshybrid.wiki.WikiManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,6 +107,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var router: HybridAgentRouter
     private lateinit var memoryManager: MemoryManager
     private lateinit var skillManager: SkillManager
+    private lateinit var wikiManager: WikiManager
     private lateinit var networkMonitor: NetworkMonitor
     private lateinit var registry: PluginRegistry
 
@@ -114,6 +117,7 @@ class MainActivity : ComponentActivity() {
 
         memoryManager = MemoryManager(this)
         skillManager = SkillManager(this)
+        wikiManager = WikiManager(this)
         networkMonitor = NetworkMonitor(this)
         localLlm = LocalLlmEngine(this)
         modelDownloader = ModelDownloader()
@@ -128,6 +132,7 @@ class MainActivity : ComponentActivity() {
             localLlm = localLlm,
             memoryManager = memoryManager,
             skillManager = skillManager,
+            wikiManager = wikiManager,
             plugins = registry
         )
 
@@ -139,6 +144,7 @@ class MainActivity : ComponentActivity() {
                     router = router,
                     memoryManager = memoryManager,
                     skillManager = skillManager,
+                    wikiManager = wikiManager,
                     networkMonitor = networkMonitor,
                     registry = registry
                 )
@@ -160,6 +166,7 @@ fun HermesAppRoot(
     router: HybridAgentRouter,
     memoryManager: MemoryManager,
     skillManager: SkillManager,
+    wikiManager: WikiManager,
     networkMonitor: NetworkMonitor,
     registry: PluginRegistry
 ) {
@@ -177,6 +184,8 @@ fun HermesAppRoot(
     var isModelLoaded by remember { mutableStateOf(false) }
     var useGpu by remember { mutableStateOf(false) }
     var downloadedModels by remember { mutableStateOf(localLlm.listDownloadedModels()) }
+    var wikiStatus by remember { mutableStateOf("${wikiManager.cachedFileCount()} wiki notes cached") }
+    var isSyncingWiki by remember { mutableStateOf(false) }
     val downloadState by modelDownloader.state.collectAsState()
 
     val messages = remember {
@@ -208,6 +217,30 @@ fun HermesAppRoot(
             } else {
                 shortModelStatus = "Load failed (check Setup)"
                 detailedModelError = res.exceptionOrNull()?.message ?: "Unknown engine error"
+            }
+        }
+    }
+
+    val wikiFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            wikiManager.saveLocalFolderUri(treeUri)
+            scope.launch {
+                isSyncingWiki = true
+                wikiStatus = "Syncing local wiki folder..."
+                val res = wikiManager.syncFromLocalFolder(treeUri)
+                wikiStatus = res.fold(
+                    onSuccess = { count -> "Synced $count wiki notes from phone folder" },
+                    onFailure = { err -> "Folder sync error: ${err.message}" }
+                )
+                isSyncingWiki = false
             }
         }
     }
@@ -389,6 +422,24 @@ fun HermesAppRoot(
                         refreshAndLoad(localLlm.findAvailableModel())
                     },
                     downloadState = downloadState,
+                    wikiStatus = wikiStatus,
+                    isSyncingWiki = isSyncingWiki,
+                    initialGhRepo = wikiManager.getGitHubRepo(),
+                    initialGhToken = wikiManager.getGitHubToken(),
+                    onPickWikiFolder = { wikiFolderPicker.launch(null) },
+                    onSyncGitHubWiki = { repo, token ->
+                        wikiManager.saveGitHubConfig(repo, token)
+                        scope.launch {
+                            isSyncingWiki = true
+                            wikiStatus = "Syncing $repo..."
+                            val res = wikiManager.syncFromGitHub(repo, token)
+                            wikiStatus = res.fold(
+                                onSuccess = { count -> "Synced $count notes from $repo" },
+                                onFailure = { err -> "GitHub sync error: ${err.message}" }
+                            )
+                            isSyncingWiki = false
+                        }
+                    },
                     plugins = registry.listAvailable(isOnline = true),
                     onDownloadModel = { url, fileName, token ->
                         scope.launch {
@@ -429,9 +480,10 @@ private fun ChatTab(
     var isThinking by remember { mutableStateOf(false) }
     var liveStatusText by remember { mutableStateOf("") }
 
-    LaunchedEffect(messages.size) {
+    val lastMsgLength = messages.lastOrNull()?.text?.length ?: 0
+    LaunchedEffect(messages.size, lastMsgLength) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 
@@ -485,7 +537,10 @@ private fun ChatTab(
                 ) {
                     Box(
                         modifier = Modifier
-                            .widthIn(max = 310.dp)
+                            .then(
+                                if (isUser) Modifier.widthIn(max = 300.dp)
+                                else Modifier.fillMaxWidth()
+                            )
                             .clip(
                                 RoundedCornerShape(
                                     topStart = 16.dp,
@@ -817,6 +872,12 @@ private fun SetupTab(
     onLoadModelFile: (File) -> Unit,
     onDeleteModelFile: (File) -> Unit,
     downloadState: DownloadState,
+    wikiStatus: String,
+    isSyncingWiki: Boolean,
+    initialGhRepo: String,
+    initialGhToken: String,
+    onPickWikiFolder: () -> Unit,
+    onSyncGitHubWiki: (repo: String, token: String) -> Unit,
     plugins: List<com.alam.hermeshybrid.plugins.Plugin>,
     onDownloadModel: (url: String, fileName: String, token: String) -> Unit,
     onCancelDownload: () -> Unit,
@@ -827,6 +888,8 @@ private fun SetupTab(
 
     var modelUrl by remember { mutableStateOf(defaultLitertUrl) }
     var hfToken by remember { mutableStateOf("") }
+    var ghRepo by remember { mutableStateOf(initialGhRepo) }
+    var ghToken by remember { mutableStateOf(initialGhToken) }
 
     Column(
         modifier = Modifier
@@ -943,6 +1006,52 @@ private fun SetupTab(
                 ) {
                     Text("Ya Phone Storage se Import karein (.litertlm)", color = AccentCyan, fontSize = 12.sp)
                 }
+            }
+        }
+
+        // Wiki Folder & GitHub Private Repo Sync Card
+        Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Wiki & GitHub Repo Sync", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Text("Status: $wikiStatus", color = AccentCyan, fontSize = 12.sp)
+
+                OutlinedButton(
+                    enabled = !isSyncingWiki,
+                    onClick = onPickWikiFolder,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("📁 Connect Phone Wiki Folder", color = AccentCyan, fontSize = 12.sp)
+                }
+
+                HorizontalDivider(color = BorderDark, modifier = Modifier.padding(vertical = 2.dp))
+
+                OutlinedTextField(
+                    value = ghRepo,
+                    onValueChange = { ghRepo = it },
+                    label = { Text("GitHub Repo (e.g. Vrbx84/Hermes-prvt)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = ghToken,
+                    onValueChange = { ghToken = it },
+                    label = { Text("GitHub Token (Private repo ke liye)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = isOnline && !isSyncingWiki && ghRepo.isNotBlank(),
+                    onClick = { onSyncGitHubWiki(ghRepo, ghToken) },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isSyncingWiki) "Syncing Wiki..." else "🔄 Sync Wiki from GitHub")
+                }
+                Text(
+                    "Sync hone ke baad aapka Wiki data offline bhi AI chat mein kaam karega.",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
             }
         }
 

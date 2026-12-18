@@ -493,16 +493,16 @@ class WikiManager(private val context: Context) {
             'क', 'ख' -> 'k'
             'ग', 'घ' -> 'g'
             'च', 'छ' -> 'c'
-            'ज', 'झ', 'ज़' -> 'j'
+            'ज', 'झ', '\u095B' -> 'j'
             'ट', 'ठ', 'त', 'थ' -> 't'
             'ड', 'ढ', 'द', 'ध' -> 'd'
             'ण', 'न' -> 'n'
             'प' -> 'p'
-            'फ', 'फ़' -> 'f'
+            'फ', '\u095E' -> 'f'
             'ब', 'भ' -> 'b'
             'म' -> 'm'
             'य' -> 'y'
-            'र', 'ड़', 'ढ़' -> 'r'
+            'र', '\u095C', '\u095D' -> 'r'
             'ल' -> 'l'
             'व' -> 'v'
             'श', 'ष', 'स' -> 's'
@@ -517,13 +517,14 @@ class WikiManager(private val context: Context) {
             'क' to 'k', 'ख' to 'k', 'ग' to 'g', 'घ' to 'g', 'च' to 'c', 'छ' to 'c', 'ज' to 'j', 'झ' to 'j',
             'ट' to 't', 'ठ' to 't', 'ड' to 'd', 'ढ' to 'd', 'ण' to 'n', 'त' to 't', 'थ' to 't', 'द' to 'd', 'ध' to 'd', 'न' to 'n',
             'प' to 'p', 'फ' to 'f', 'ब' to 'b', 'भ' to 'b', 'म' to 'm', 'य' to 'y', 'र' to 'r', 'ल' to 'l', 'व' to 'v',
-            'श' to 's', 'ष' to 's', 'स' to 's', 'ह' to 'h', 'ड़' to 'r', 'ढ़' to 'r', 'ज़' to 'j', 'फ़' to 'f'
+            'श' to 's', 'ष' to 's', 'स' to 's', 'ह' to 'h', '\u095C' to 'r', '\u095D' to 'r', '\u095B' to 'j', '\u095E' to 'f'
         )
+        val vowels = setOf('a', 'i', 'u', 'e', 'o')
         val sb = StringBuilder()
         var last = '\u0000'
         for ((idx, ch) in word.withIndex()) {
             val mapped = map[ch] ?: continue
-            if (idx == 0 || mapped !in "aiueo") {
+            if (idx == 0 || mapped !in vowels) {
                 if (mapped != last) {
                     sb.append(mapped)
                     last = mapped

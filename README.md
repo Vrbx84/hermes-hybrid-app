@@ -1,9 +1,3 @@
-From 6553a6f55f147936a699517ae1716cce5841c3c3 Mon Sep 17 00:00:00 2001
-From: Feroz <Firoz.fa505@gmail.com>
-Date: Fri, 18 Dec 2026 23:19:32 +0300
-Subject: [PATCH] README: APK install steps, in-app model download,
- requirements
-
 ---
  README.md | 33 +++++++++++++++++++++++++++++++--
  1 file changed, 31 insertions(+), 2 deletions(-)

@@ -27,7 +27,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.alam.hermeshybrid.engine.AppUpdateState
+import com.alam.hermeshybrid.engine.AppUpdater
 import com.alam.hermeshybrid.engine.DownloadState
 import com.alam.hermeshybrid.engine.HybridAgentRouter
 import com.alam.hermeshybrid.engine.LocalLlmEngine
@@ -60,6 +64,7 @@ import com.alam.hermeshybrid.skills.Skill
 import com.alam.hermeshybrid.skills.SkillManager
 import com.alam.hermeshybrid.wiki.WikiManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -104,6 +109,7 @@ enum class AppTab(val label: String) {
 class MainActivity : ComponentActivity() {
     private lateinit var localLlm: LocalLlmEngine
     private lateinit var modelDownloader: ModelDownloader
+    private lateinit var appUpdater: AppUpdater
     private lateinit var router: HybridAgentRouter
     private lateinit var memoryManager: MemoryManager
     private lateinit var skillManager: SkillManager
@@ -121,6 +127,7 @@ class MainActivity : ComponentActivity() {
         networkMonitor = NetworkMonitor(this)
         localLlm = LocalLlmEngine(this)
         modelDownloader = ModelDownloader()
+        appUpdater = AppUpdater(this)
 
         registry = PluginRegistry().apply {
             register(WebSearchPlugin())
@@ -141,6 +148,7 @@ class MainActivity : ComponentActivity() {
                 HermesAppRoot(
                     localLlm = localLlm,
                     modelDownloader = modelDownloader,
+                    appUpdater = appUpdater,
                     router = router,
                     memoryManager = memoryManager,
                     skillManager = skillManager,
@@ -163,6 +171,7 @@ class MainActivity : ComponentActivity() {
 fun HermesAppRoot(
     localLlm: LocalLlmEngine,
     modelDownloader: ModelDownloader,
+    appUpdater: AppUpdater,
     router: HybridAgentRouter,
     memoryManager: MemoryManager,
     skillManager: SkillManager,
@@ -187,6 +196,7 @@ fun HermesAppRoot(
     var wikiStatus by remember { mutableStateOf("${wikiManager.cachedFileCount()} wiki notes cached") }
     var isSyncingWiki by remember { mutableStateOf(false) }
     val downloadState by modelDownloader.state.collectAsState()
+    val updateState by appUpdater.state.collectAsState()
 
     val messages = remember {
         mutableStateListOf(
@@ -266,6 +276,9 @@ fun HermesAppRoot(
     LaunchedEffect(Unit) {
         isOnline = networkMonitor.isOnline()
         refreshAndLoad(localLlm.findAvailableModel())
+        if (isOnline) {
+            appUpdater.checkForUpdate()
+        }
     }
 
     Scaffold(
@@ -321,17 +334,67 @@ fun HermesAppRoot(
                         willReplyOnline -> "● Online Mode"
                         else -> "● Offline Mode"
                     }
-                    Box(
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(
+                            onClick = {
+                                router.clearHistory()
+                                messages.clear()
+                                messages.add(
+                                    ChatMessage(
+                                        sender = "Hermes",
+                                        text = "Nayi chat shuru ho gayi hai, Alam! Poochiye kya kaam hai?",
+                                        badge = "New Chat"
+                                    )
+                                )
+                                lastReplyWasOnline = null
+                            },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "New Chat", tint = AccentCyan, modifier = Modifier.size(18.dp))
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (cornerIsOnline) OnlineGreen.copy(alpha = 0.15f) else OfflineAmber.copy(alpha = 0.15f))
+                                .border(1.dp, if (cornerIsOnline) OnlineGreen else OfflineAmber, RoundedCornerShape(50))
+                                .clickable { isOnline = networkMonitor.isOnline() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                cornerText,
+                                color = if (cornerIsOnline) OnlineGreen else OfflineAmber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                // In-app Update Notification Banner
+                val avail = updateState.availableUpdate
+                if (avail != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (cornerIsOnline) OnlineGreen.copy(alpha = 0.15f) else OfflineAmber.copy(alpha = 0.15f))
-                            .border(1.dp, if (cornerIsOnline) OnlineGreen else OfflineAmber, RoundedCornerShape(50))
-                            .clickable { isOnline = networkMonitor.isOnline() }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AccentViolet.copy(alpha = 0.22f))
+                            .border(1.dp, AccentViolet, RoundedCornerShape(10.dp))
+                            .clickable(enabled = !updateState.downloading) {
+                                scope.launch { appUpdater.downloadAndInstall(avail) }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            cornerText,
-                            color = if (cornerIsOnline) OnlineGreen else OfflineAmber,
+                            text = if (updateState.downloading) {
+                                updateState.statusText
+                            } else {
+                                "🚀 Naya Update v${avail.latestVersion} available hai — Tap to Update"
+                            },
+                            color = AccentCyan,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -388,6 +451,7 @@ fun HermesAppRoot(
                         routingMode = mode
                         lastReplyWasOnline = null
                     },
+                    onStopGeneration = { localLlm.stopGeneration() },
                     onSend = { query, onStatus, onPartial ->
                         isOnline = networkMonitor.isOnline()
                         val resp = router.handleMessage(
@@ -440,6 +504,10 @@ fun HermesAppRoot(
                             isSyncingWiki = false
                         }
                     },
+                    currentVersion = appUpdater.currentVersionName(),
+                    updateState = updateState,
+                    onCheckUpdate = { scope.launch { appUpdater.checkForUpdate() } },
+                    onInstallUpdate = { info -> scope.launch { appUpdater.downloadAndInstall(info) } },
                     plugins = registry.listAvailable(isOnline = true),
                     onDownloadModel = { url, fileName, token ->
                         scope.launch {
@@ -467,6 +535,7 @@ private fun ChatTab(
     messages: MutableList<ChatMessage>,
     routingMode: RoutingMode,
     onRoutingChange: (RoutingMode) -> Unit,
+    onStopGeneration: () -> Unit,
     onSend: suspend (
         String,
         onStatus: (String) -> Unit,
@@ -479,6 +548,7 @@ private fun ChatTab(
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
     var liveStatusText by remember { mutableStateOf("") }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
 
     val lastMsgLength = messages.lastOrNull()?.text?.length ?: 0
     LaunchedEffect(messages.size, lastMsgLength) {
@@ -678,47 +748,66 @@ private fun ChatTab(
                 )
             )
             Spacer(modifier = Modifier.width(8.dp))
-            FilledIconButton(
-                enabled = !isThinking && inputText.isNotBlank(),
-                onClick = {
-                    val query = inputText.trim()
-                    inputText = ""
-                    messages.add(ChatMessage("Alam", query))
-                    val botIndex = messages.size
-                    messages.add(ChatMessage("Hermes", "...", "Thinking"))
-                    isThinking = true
-                    liveStatusText = "Starting..."
-                    scope.launch {
-                        try {
-                            val response = onSend(
-                                query,
-                                { status ->
-                                    scope.launch(Dispatchers.Main) { liveStatusText = status }
-                                },
-                                { partial ->
-                                    scope.launch(Dispatchers.Main) {
-                                        if (botIndex < messages.size) {
-                                            messages[botIndex] = messages[botIndex].copy(text = partial)
+            if (isThinking) {
+                FilledIconButton(
+                    onClick = {
+                        onStopGeneration()
+                        activeJob?.cancel()
+                        isThinking = false
+                        liveStatusText = ""
+                    },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = ErrorRed)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Stop", tint = Color.White)
+                }
+            } else {
+                FilledIconButton(
+                    enabled = inputText.isNotBlank(),
+                    onClick = {
+                        val query = inputText.trim()
+                        inputText = ""
+                        messages.add(ChatMessage("Alam", query))
+                        val botIndex = messages.size
+                        messages.add(ChatMessage("Hermes", "...", "Thinking"))
+                        isThinking = true
+                        liveStatusText = "Starting..."
+                        activeJob = scope.launch {
+                            try {
+                                val response = onSend(
+                                    query,
+                                    { status ->
+                                        scope.launch(Dispatchers.Main) { liveStatusText = status }
+                                    },
+                                    { partial ->
+                                        scope.launch(Dispatchers.Main) {
+                                            if (botIndex < messages.size) {
+                                                messages[botIndex] = messages[botIndex].copy(text = partial)
+                                            }
                                         }
                                     }
+                                )
+                                if (botIndex < messages.size) {
+                                    messages[botIndex] = ChatMessage("Hermes", response.text, response.modeLabel, response.sources)
                                 }
-                            )
-                            if (botIndex < messages.size) {
-                                messages[botIndex] = ChatMessage("Hermes", response.text, response.modeLabel, response.sources)
+                            } catch (_: kotlinx.coroutines.CancellationException) {
+                                if (botIndex < messages.size && messages[botIndex].text == "...") {
+                                    messages[botIndex] = ChatMessage("Hermes", "*(Stopped)*", "Stopped")
+                                }
+                            } catch (err: Throwable) {
+                                if (botIndex < messages.size) {
+                                    messages[botIndex] = ChatMessage("Hermes", "Error: ${err.message ?: "Unknown"}", "Error")
+                                }
+                            } finally {
+                                isThinking = false
+                                liveStatusText = ""
+                                activeJob = null
                             }
-                        } catch (err: Throwable) {
-                            if (botIndex < messages.size) {
-                                messages[botIndex] = ChatMessage("Hermes", "Error: ${err.message ?: "Unknown"}", "Error")
-                            }
-                        } finally {
-                            isThinking = false
-                            liveStatusText = ""
                         }
-                    }
-                },
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = AccentViolet)
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
+                    },
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = AccentViolet)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
+                }
             }
         }
     }
@@ -878,6 +967,10 @@ private fun SetupTab(
     initialGhToken: String,
     onPickWikiFolder: () -> Unit,
     onSyncGitHubWiki: (repo: String, token: String) -> Unit,
+    currentVersion: String,
+    updateState: AppUpdateState,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: (com.alam.hermeshybrid.engine.AppUpdateInfo) -> Unit,
     plugins: List<com.alam.hermeshybrid.plugins.Plugin>,
     onDownloadModel: (url: String, fileName: String, token: String) -> Unit,
     onCancelDownload: () -> Unit,
@@ -899,6 +992,46 @@ private fun SetupTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Model Download & Plugins", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+
+        // In-App Update Card
+        Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("App Update (v$currentVersion)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                if (updateState.statusText.isNotBlank()) {
+                    Text(updateState.statusText, color = AccentCyan, fontSize = 12.sp)
+                }
+                if (updateState.error != null) {
+                    Text(updateState.error, color = ErrorRed, fontSize = 12.sp)
+                }
+                if (updateState.downloading) {
+                    LinearProgressIndicator(
+                        progress = { updateState.progressPercent / 100f },
+                        color = AccentCyan,
+                        trackColor = SurfaceDark,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    val avail = updateState.availableUpdate
+                    if (avail != null) {
+                        Button(
+                            onClick = { onInstallUpdate(avail) },
+                            colors = ButtonDefaults.buttonColors(containerColor = OnlineGreen),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("⬇️ Download & Install v${avail.latestVersion}")
+                        }
+                    } else {
+                        OutlinedButton(
+                            enabled = isOnline && !updateState.checking,
+                            onClick = onCheckUpdate,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (updateState.checking) "Checking..." else "Check for App Update", color = AccentCyan)
+                        }
+                    }
+                }
+            }
+        }
 
         Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

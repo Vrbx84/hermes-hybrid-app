@@ -18,11 +18,16 @@ import java.io.File
 import kotlin.coroutines.resume
 
 /**
- * Wraps Google LiteRT-LM Engine for on-device Gemma 4 E4B (.litertlm) inference with live streaming.
+ * Wraps Google LiteRT-LM Engine for on-device Gemma 4 E4B (.litertlm) inference with live streaming & instant Stop.
  */
 class LocalLlmEngine(private val context: Context) {
     private var engine: Engine? = null
-    private var conversation: Conversation? = null
+
+    @Volatile
+    private var activeConversation: Conversation? = null
+
+    @Volatile
+    private var stopRequested: Boolean = false
 
     var loadedModelPath: String? = null
         private set
@@ -30,7 +35,7 @@ class LocalLlmEngine(private val context: Context) {
         private set
 
     private val systemPrompt =
-        "You are Hermes Hybrid, Alam's helpful AI assistant. Reply concisely and naturally in Hinglish/Hindi or English as asked."
+        "You are Hermes Hybrid, Alam's helpful AI assistant. Continue the ongoing conversation naturally, follow the Recent Conversation context, and reply concisely in Hinglish/Hindi or English as asked."
 
     fun defaultModelDir(): File = File(context.filesDir, "models").apply {
         if (!exists()) mkdirs()
@@ -57,6 +62,11 @@ class LocalLlmEngine(private val context: Context) {
                 thinkingConfig = ThinkingConfig(enableThinking = false)
             )
         )
+    }
+
+    fun stopGeneration() {
+        stopRequested = true
+        runCatching { activeConversation?.cancelProcess() }
     }
 
     suspend fun loadModel(modelPath: String, useGpu: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
@@ -97,38 +107,26 @@ class LocalLlmEngine(private val context: Context) {
             }
 
             engine = newEngine
-            conversation = createFreshConversation(newEngine)
             loadedModelPath = file.absolutePath
         }
     }
 
     suspend fun generateStream(
         prompt: String,
-        isolatedTurn: Boolean = false,
         onPartialUpdate: (String) -> Unit = {}
     ): String = withContext(Dispatchers.IO) {
         val activeEngine = engine
             ?: return@withContext "Offline model abhi load nahi hua hai. Setup tab mein jaakar model Load ya Download karein."
 
-        if (isolatedTurn) {
-            val tempConv = createFreshConversation(activeEngine)
-            return@withContext try {
-                streamOnce(tempConv, prompt, onPartialUpdate)
-            } finally {
-                runCatching { tempConv.close() }
-            }
-        }
-
-        val conv = conversation ?: createFreshConversation(activeEngine).also { conversation = it }
-        val firstAttempt = streamOnce(conv, prompt, onPartialUpdate)
-        if (firstAttempt.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-            firstAttempt.contains("ContextLimitReached", ignoreCase = true)
-        ) {
+        stopRequested = false
+        val conv = createFreshConversation(activeEngine)
+        activeConversation = conv
+        try {
+            streamOnce(conv, prompt, onPartialUpdate)
+        } finally {
+            if (activeConversation === conv) activeConversation = null
             runCatching { conv.close() }
-            val fresh = createFreshConversation(activeEngine).also { conversation = it }
-            return@withContext streamOnce(fresh, prompt, onPartialUpdate)
         }
-        firstAttempt
     }
 
     private suspend fun streamOnce(
@@ -141,6 +139,7 @@ class LocalLlmEngine(private val context: Context) {
                 val acc = StringBuilder()
                 val callback = object : MessageCallback {
                     override fun onMessage(message: Message) {
+                        if (stopRequested) return
                         val chunk = message.toString()
                         if (chunk.isNotEmpty()) {
                             acc.append(chunk)
@@ -150,21 +149,34 @@ class LocalLlmEngine(private val context: Context) {
 
                     override fun onDone() {
                         if (cont.isActive) {
-                            val finalText = acc.toString().trim()
-                            cont.resume(finalText.ifBlank { "Model ne koi output nahi diya. Dobara try karein." })
+                            val partial = acc.toString().trim()
+                            val finalText = when {
+                                stopRequested && partial.isNotEmpty() -> "$partial\n\n*(Stopped)*"
+                                stopRequested -> "*(Stopped)*"
+                                partial.isNotEmpty() -> partial
+                                else -> "Model ne koi output nahi diya. Dobara try karein."
+                            }
+                            cont.resume(finalText)
                         }
                     }
 
                     override fun onError(throwable: Throwable) {
                         if (cont.isActive) {
                             val partial = acc.toString().trim()
-                            if (partial.isNotEmpty()) {
+                            if (stopRequested) {
+                                cont.resume(if (partial.isNotEmpty()) "$partial\n\n*(Stopped)*" else "*(Stopped)*")
+                            } else if (partial.isNotEmpty()) {
                                 cont.resume(partial)
                             } else {
                                 cont.resume("Model error: ${throwable.message ?: "Unknown error"}")
                             }
                         }
                     }
+                }
+
+                cont.invokeOnCancellation {
+                    stopRequested = true
+                    runCatching { conv.cancelProcess() }
                 }
 
                 try {
@@ -185,9 +197,10 @@ class LocalLlmEngine(private val context: Context) {
     }
 
     fun close() {
-        runCatching { conversation?.close() }
+        stopGeneration()
+        runCatching { activeConversation?.close() }
         runCatching { engine?.close() }
-        conversation = null
+        activeConversation = null
         engine = null
         loadedModelPath = null
     }

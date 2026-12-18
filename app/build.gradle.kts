@@ -12,8 +12,8 @@ android {
         applicationId = "com.alam.hermeshybrid"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 11
+        versionName = (project.findProperty("appVersionName") as? String) ?: "1.0.11"
     }
 
     buildTypes {

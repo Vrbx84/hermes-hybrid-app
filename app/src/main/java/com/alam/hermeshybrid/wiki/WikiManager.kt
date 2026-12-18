@@ -292,6 +292,183 @@ class WikiManager(private val context: Context) {
         sb.toString().trim()
     }
 
+    private val metaLogFiles = setOf(
+        "handover.md", "log.md", "index.md", "hot_cache.md", "agents.md",
+        "gemini.md", "soul.md", "user.md", "memory.md", "session_checkpoints.md",
+        "processed_manifest.md", "skills-archive-status.md", "hermes-skills-installed.md"
+    )
+
+    fun isGeneralOverviewQuery(query: String): Boolean {
+        val lower = query.lowercase()
+        val rawTerms = extractCleanTerms(lower)
+        return rawTerms.isEmpty() || lower.contains("everything") || lower.contains("sab read") ||
+            lower.contains("wiki read") || lower.contains("read wiki") || lower.contains("hermeswiki")
+    }
+
+    private fun extractCleanTerms(lower: String): List<String> {
+        val stopWords = setOf(
+            "wiki", "read", "karo", "kar", "lo", "folder", "name", "naam", "ka", "ki", "ke",
+            "hai", "hain", "usi", "ko", "sab", "everything", "all", "mera", "mere",
+            "file", "note", "notes", "imported", "import", "kiya", "hu", "hoon", "batao",
+            "dikhao", "padho", "summarize", "summary", "please", "is", "app", "me", "mein",
+            "hermeswiki", "hermes", "and", "the", "for", "from", "search", "karna", "ye",
+            "nahi", "isi", "usme", "isme", "dekho", "dhundho", "dhoondho", "khojo", "find",
+            "check", "village", "gaon", "deep", "record", "records", "entry", "entries",
+            "detail", "details", "bhi", "inme", "inke", "iske", "pita", "father", "voter",
+            "number", "epic", "mil", "jayega", "milega", "de", "do", "chahiye"
+        )
+        return lower
+            .replace(Regex("""[^\p{L}\p{M}\p{N}\s_-]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 2 && it !in stopWords }
+    }
+
+    /**
+     * Instant zero-LLM grep-style exact search across synced Wiki data files
+     * (skips handover/log/App Creator meta-chatter so real family_trees/voter_lists/land_records always surface).
+     */
+    suspend fun searchExactRecords(query: String, expandContext: Boolean = false): String = withContext(Dispatchers.IO) {
+        val mdFiles = cacheDir.walkTopDown()
+            .filter { it.isFile && it.extension.equals("md", ignoreCase = true) }
+            .toList()
+        if (mdFiles.isEmpty()) {
+            return@withContext "Abhi koi Wiki folder sync nahi hai. Setup tab mein 'Connect Phone Wiki Folder' tap karein."
+        }
+
+        val lower = query.lowercase()
+        val rawTerms = extractCleanTerms(lower)
+        if (rawTerms.isEmpty()) {
+            return@withContext getWikiOverview(maxChars = 2000)
+        }
+
+        val wantsMeta = listOf("handover", "log", "index", "app creator", "hybrid", "proposal", "report", "sop")
+            .any { lower.contains(it) }
+
+        val candidateFiles = mdFiles.filter { file ->
+            if (wantsMeta) true
+            else {
+                val rel = file.relativeTo(cacheDir).path.lowercase()
+                val fname = file.name.lowercase()
+                fname !in metaLogFiles && !rel.startsWith("app creator/") &&
+                    !rel.startsWith("proposals/") && !rel.startsWith("reports/") && !rel.startsWith("setup/")
+            }
+        }
+
+        val expandedTerms = expandBilingualTerms(rawTerms)
+        val phraseCandidates = buildPhraseCandidates(rawTerms)
+        val latinSkeletons = rawTerms
+            .filter { it.any { ch -> ch in 'a'..'z' } }
+            .map { romToSkeleton(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val hasStrongLatin = latinSkeletons.any { it.length >= 2 }
+
+        data class HitLine(val lineIdx: Int, val score: Int, val text: String)
+        data class FileHits(val totalScore: Int, val relPath: String, val hits: List<HitLine>)
+
+        val allFileHits = mutableListOf<FileHits>()
+        val firstCharsForSkel = latinSkeletons.map { it.first() }.toSet()
+
+        for (file in candidateFiles) {
+            val text = runCatching { file.readText() }.getOrDefault("")
+            if (text.isBlank()) continue
+            val lowerText = text.lowercase()
+            val relPath = file.relativeTo(cacheDir).path
+            val relLower = relPath.lowercase()
+
+            val phraseHit = phraseCandidates.any { it.length >= 4 && lowerText.contains(it) }
+            val termHits = expandedTerms.count { lowerText.contains(it) }
+            val pathHits = expandedTerms.count { relLower.contains(it) }
+            val needSkeletonScan = hasStrongLatin && text.length < 2_500_000
+
+            if (!phraseHit && termHits == 0 && pathHits == 0 && !needSkeletonScan) continue
+
+            val lines = text.lines()
+            val hitLines = mutableListOf<HitLine>()
+
+            for (i in lines.indices) {
+                val line = lines[i].trim()
+                if (line.isBlank() || line.startsWith("|---") || line == "---") continue
+                val lLower = line.lowercase()
+
+                var lScore = 0
+                if (phraseCandidates.any { it.length >= 4 && lLower.contains(it) }) {
+                    lScore += 30
+                } else {
+                    val matchedRawCount = rawTerms.count { term ->
+                        val alts = expandBilingualTerms(listOf(term))
+                        alts.any { lLower.contains(it) }
+                    }
+                    if (matchedRawCount >= minOf(2, rawTerms.size)) {
+                        lScore += matchedRawCount * 8
+                    }
+                }
+
+                if (needSkeletonScan && line.any { it in '\u0900'..'\u097F' } &&
+                    line.any { ch -> mappedFirstChar(ch) in firstCharsForSkel }
+                ) {
+                    val devWords = line.split(Regex("""[^\p{L}\p{M}]+""")).filter { it.length >= 2 }
+                    val devSkeletons = devWords.map { devToSkeleton(it) }
+                    val skelMatches = latinSkeletons.count { target -> devSkeletons.any { it == target } }
+                    if (skelMatches >= latinSkeletons.size && (latinSkeletons.size >= 2 || latinSkeletons[0].length >= 3)) {
+                        lScore += skelMatches * 10
+                    }
+                }
+
+                if (lScore >= 10 || (rawTerms.size == 1 && lLower.contains(rawTerms[0]))) {
+                    val snippet = if (expandContext) {
+                        val prevLine = lines.getOrNull(i - 1)?.trim()?.takeIf {
+                            it.isNotBlank() && !it.startsWith("|---") && it != "---"
+                        }
+                        val nextLine = lines.getOrNull(i + 1)?.trim()?.takeIf {
+                            it.isNotBlank() && !it.startsWith("|---") && it != "---"
+                        }
+                        listOfNotNull(prevLine, line, nextLine).joinToString("\n   ")
+                    } else {
+                        line
+                    }
+                    hitLines.add(HitLine(i, lScore, snippet.take(380)))
+                }
+            }
+
+            if (hitLines.isNotEmpty()) {
+                val dataFolderBoost = when {
+                    relLower.startsWith("family_trees/") -> 15
+                    relLower.startsWith("voter_lists/") || relLower.startsWith("erollgen") -> 12
+                    relLower.startsWith("village_directory") || relLower.startsWith("land_records/") -> 8
+                    else -> 0
+                }
+                val topScore = hitLines.maxOf { it.score } + minOf(hitLines.size, 10) + dataFolderBoost + pathHits * 4
+                val deduped = hitLines
+                    .sortedByDescending { it.score }
+                    .distinctBy { it.text.take(80) }
+                    .take(if (expandContext) 8 else 6)
+                allFileHits.add(FileHits(topScore, relPath, deduped))
+            }
+        }
+
+        if (allFileHits.isEmpty()) {
+            return@withContext "Wiki (`${getLocalFolderName()}`, ${mdFiles.size} notes) mein **${rawTerms.joinToString(" ")}** ka koi matching record nahi mila.\n• Spelling ya Hindi/English variant try karein (e.g. `Asgar`, `Arsad`, `Moosa`, `Gata 551`)."
+        }
+
+        val sb = StringBuilder()
+        val totalMatchedFiles = allFileHits.size
+        val totalLines = allFileHits.sumOf { it.hits.size }
+        sb.appendLine("🔍 **Wiki Direct Search: `${rawTerms.joinToString(" ")}`** ($totalMatchedFiles files, $totalLines+ matches)")
+        sb.appendLine()
+
+        var shownFiles = 0
+        for (fh in allFileHits.sortedByDescending { it.totalScore }.take(5)) {
+            shownFiles++
+            sb.appendLine("**$shownFiles. `${fh.relPath}`**")
+            for (h in fh.hits) {
+                sb.appendLine("• ${h.text}")
+            }
+            sb.appendLine()
+            if (sb.length >= 2800) break
+        }
+        sb.toString().trim()
+    }
     /**
      * Searches synced offline wiki_cache/ for relevant snippets matching the user's query,
      * preserving Hindi Devanagari matras (\p{M}) and matching both Roman & Devanagari names.

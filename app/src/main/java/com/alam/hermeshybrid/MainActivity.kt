@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -170,6 +171,7 @@ fun HermesAppRoot(
     var currentTab by remember { mutableStateOf(AppTab.CHAT) }
     var routingMode by remember { mutableStateOf(RoutingMode.AUTO) }
     var isOnline by remember { mutableStateOf(networkMonitor.isOnline()) }
+    var lastReplyWasOnline by remember { mutableStateOf<Boolean?>(null) }
     var shortModelStatus by remember { mutableStateOf("Checking model...") }
     var detailedModelError by remember { mutableStateOf<String?>(null) }
     var isModelLoaded by remember { mutableStateOf(false) }
@@ -278,17 +280,25 @@ fun HermesAppRoot(
                         }
                     }
 
+                    val willReplyOnline = isOnline && routingMode != RoutingMode.FORCE_OFFLINE
+                    val cornerIsOnline = lastReplyWasOnline ?: willReplyOnline
+                    val cornerText = when {
+                        lastReplyWasOnline == true -> "🌐 Online Reply"
+                        lastReplyWasOnline == false -> "📴 Offline Reply"
+                        willReplyOnline -> "● Online Mode"
+                        else -> "● Offline Mode"
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (isOnline) OnlineGreen.copy(alpha = 0.15f) else OfflineAmber.copy(alpha = 0.15f))
-                            .border(1.dp, if (isOnline) OnlineGreen else OfflineAmber, RoundedCornerShape(50))
+                            .background(if (cornerIsOnline) OnlineGreen.copy(alpha = 0.15f) else OfflineAmber.copy(alpha = 0.15f))
+                            .border(1.dp, if (cornerIsOnline) OnlineGreen else OfflineAmber, RoundedCornerShape(50))
                             .clickable { isOnline = networkMonitor.isOnline() }
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            if (isOnline) "● Online" else "● Offline",
-                            color = if (isOnline) OnlineGreen else OfflineAmber,
+                            cornerText,
+                            color = if (cornerIsOnline) OnlineGreen else OfflineAmber,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -341,10 +351,15 @@ fun HermesAppRoot(
                 AppTab.CHAT -> ChatTab(
                     messages = messages,
                     routingMode = routingMode,
-                    onRoutingChange = { routingMode = it },
+                    onRoutingChange = { mode ->
+                        routingMode = mode
+                        lastReplyWasOnline = null
+                    },
                     onSend = { query ->
                         isOnline = networkMonitor.isOnline()
-                        router.handleMessage(query, routingMode)
+                        val resp = router.handleMessage(query, routingMode)
+                        lastReplyWasOnline = resp.usedOnlineSearch
+                        resp
                     }
                 )
                 AppTab.MEMORY -> MemoryTab(memoryManager = memoryManager)
@@ -494,26 +509,50 @@ private fun ChatTab(
                             }
                             Text(msg.text, color = TextPrimary, fontSize = 14.sp, lineHeight = 20.sp)
                             if (msg.sources.isNotEmpty()) {
+                                var sourcesExpanded by remember { mutableStateOf(false) }
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text("Sources:", fontSize = 10.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(msg.sources) { source ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(SurfaceDark)
-                                                .border(1.dp, AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                                .clickable { runCatching { uriHandler.openUri(source.url) } }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                "🔗 ${source.title.take(28)}",
-                                                color = AccentCyan,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SurfaceDark)
+                                        .border(1.dp, AccentCyan.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                        .clickable { sourcesExpanded = !sourcesExpanded }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = if (sourcesExpanded) {
+                                            "📚 ${msg.sources.size} Sources ▴"
+                                        } else {
+                                            "📚 ${msg.sources.size} Sources ▾"
+                                        },
+                                        color = AccentCyan,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                AnimatedVisibility(visible = sourcesExpanded) {
+                                    Column(
+                                        modifier = Modifier.padding(top = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        msg.sources.forEachIndexed { idx, source ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(BgDark.copy(alpha = 0.7f))
+                                                    .border(1.dp, BorderDark, RoundedCornerShape(8.dp))
+                                                    .clickable { runCatching { uriHandler.openUri(source.url) } }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    "${idx + 1}. 🔗 ${source.title}",
+                                                    color = AccentCyan,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -56,8 +56,8 @@ class HybridAgentRouter(
             RoutingMode.AUTO -> isNetworkAvailable && shouldSearchLiveInAuto(trimmed)
         }
 
-        val memoryContext = memoryManager.buildContextBlock(trimmed)
-        val skillsContext = skillManager.buildSkillsPrompt()
+        val memoryContext = memoryManager.buildContextBlock(trimmed).take(450)
+        val skillsContext = skillManager.buildSkillsPrompt().take(350)
 
         val searchResult: LiveSearchResult? = if (shouldUseOnline) {
             val searchPlugin = plugins.get("web_search") as? WebSearchPlugin
@@ -73,29 +73,26 @@ class HybridAgentRouter(
             if (skillsContext.isNotBlank()) appendLine(skillsContext)
             if (memoryContext.isNotBlank()) appendLine(memoryContext)
             if (searchResult != null && searchResult.contextText.isNotBlank()) {
-                appendLine("## REAL-TIME INTERNET SEARCH RESULTS (Fetched right now)")
-                appendLine(searchResult.contextText)
+                appendLine("## Live Web Context")
+                // Keep search context compact so local 4096-token KV cache stays fast and never overflows
+                appendLine(searchResult.contextText.take(1600))
                 appendLine()
-                appendLine("IMPORTANT INSTRUCTION: You ARE connected to the live internet through the real-time search results above. Answer Alam directly and accurately using these live results. NEVER say 'I do not have real-time/internet access' or ask Alam to check Google/Twitter himself.")
+                appendLine("INSTRUCTIONS: Answer Alam directly and naturally in Hinglish/Hindi using the live facts above. Do NOT mention 'Live Web Search Results', do NOT paste raw URLs in your reply, and NEVER say you lack internet or real-time access.")
             }
-            appendLine("## User Request (Alam)")
+            appendLine("## User Question (Alam)")
             appendLine(trimmed)
         }
 
         val reply = if (localLlm.loadedModelPath != null) {
-            localLlm.generate(finalPrompt)
+            localLlm.generate(finalPrompt, isolatedTurn = shouldUseOnline)
         } else if (searchResult != null && searchResult.contextText.isNotBlank()) {
-            "🌐 **Live Web Search Result:**\n${searchResult.contextText.take(1500)}"
+            searchResult.contextText.take(1500)
         } else {
-            localLlm.generate(finalPrompt)
+            localLlm.generate(finalPrompt, isolatedTurn = false)
         }
 
         val sources = searchResult?.sources.orEmpty()
-        val label = if (shouldUseOnline) {
-            "Live Hybrid (${sources.size} sources + Gemma)"
-        } else {
-            "Offline (Gemma 4 E4B)"
-        }
+        val label = if (shouldUseOnline) "🌐 Online" else "📴 Offline"
 
         return AgentResponse(
             text = reply,

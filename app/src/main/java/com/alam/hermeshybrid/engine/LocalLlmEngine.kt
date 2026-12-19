@@ -34,8 +34,21 @@ class LocalLlmEngine(private val context: Context) {
     var activeBackendName: String = "CPU"
         private set
 
-    private val systemPrompt =
-        "You are Hermes Hybrid, a direct, honest, and helpful AI assistant. Reply concisely in the same language the user uses (English, Hindi, or Hinglish). When Live Web Context is provided, list exact facts, trends, or headlines directly instead of giving generic advice."
+    @Volatile
+    var userName: String = ""
+    @Volatile
+    var preferredLanguage: String = "Auto"
+
+    private fun buildSystemPrompt(): String {
+        val nameLine = if (userName.isNotBlank()) "The user's name is ${userName.trim()}. " else ""
+        val langLine = when (preferredLanguage) {
+            "English" -> "Reply concisely in clear English."
+            "Hindi" -> "Reply concisely in clear Hindi (Devanagari script)."
+            "Hinglish" -> "Reply concisely in natural Hinglish."
+            else -> "Reply concisely in the same language the user uses (English, Hindi, or Hinglish)."
+        }
+        return "You are Hermes Hybrid, a direct, honest, and helpful AI assistant. $nameLine$langLine When Live Web Context is provided, list exact facts, trends, or headlines directly instead of giving generic advice."
+    }
 
     fun defaultModelDir(): File = File(context.filesDir, "models").apply {
         if (!exists()) mkdirs()
@@ -58,7 +71,7 @@ class LocalLlmEngine(private val context: Context) {
     private fun createFreshConversation(targetEngine: Engine): Conversation {
         return targetEngine.createConversation(
             ConversationConfig(
-                systemInstruction = Contents.of(systemPrompt),
+                systemInstruction = Contents.of(buildSystemPrompt()),
                 thinkingConfig = ThinkingConfig(enableThinking = false)
             )
         )

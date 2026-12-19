@@ -1,9 +1,21 @@
 package com.alam.hermeshybrid
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -215,6 +227,19 @@ fun HermesAppRoot(
     var activeSessionId by remember { mutableStateOf(latestSession?.id ?: UUID.randomUUID().toString()) }
     var showHistoryDialog by remember { mutableStateOf(false) }
 
+    val userPrefs = remember { context.getSharedPreferences("hermes_user_prefs", Context.MODE_PRIVATE) }
+    var userName by remember { mutableStateOf(userPrefs.getString("user_name", "") ?: "") }
+    var preferredLanguage by remember { mutableStateOf(userPrefs.getString("reply_lang", "Auto") ?: "Auto") }
+    LaunchedEffect(userName, preferredLanguage) {
+        localLlm.userName = userName
+        localLlm.preferredLanguage = preferredLanguage
+    }
+
+    val welcomeText = remember(userName) {
+        val greet = if (userName.isNotBlank()) "Hi ${userName.trim()}!" else "Hi!"
+        "$greet I'm Hermes Hybrid AI.\n• Online: Live Web Search + Local AI\n• Offline: Private on-device Gemma 4 E4B\n• Go to Setup to download or load a model."
+    }
+
     val messages = remember {
         mutableStateListOf<ChatMessage>().apply {
             if (latestSession != null && latestSession.messages.isNotEmpty()) {
@@ -223,7 +248,7 @@ fun HermesAppRoot(
                 add(
                     ChatMessage(
                         sender = "Hermes",
-                        text = "Hi! I'm Hermes Hybrid AI.\n• Online: Live Web Search + Local AI\n• Offline: Private on-device Gemma 4 E4B\n• Go to the Setup tab to download or load a model.",
+                        text = welcomeText,
                         badge = "System Ready"
                     )
                 )
@@ -563,6 +588,16 @@ fun HermesAppRoot(
                     isSyncingWiki = isSyncingWiki,
                     initialGhRepo = wikiManager.getGitHubRepo(),
                     initialGhToken = wikiManager.getGitHubToken(),
+                    userName = userName,
+                    preferredLanguage = preferredLanguage,
+                    onSavePreferences = { name, lang ->
+                        userName = name.trim()
+                        preferredLanguage = lang
+                        userPrefs.edit()
+                            .putString("user_name", userName)
+                            .putString("reply_lang", preferredLanguage)
+                            .apply()
+                    },
                     onPickWikiFolder = { wikiFolderPicker.launch(null) },
                     onSyncGitHubWiki = { repo, token ->
                         wikiManager.saveGitHubConfig(repo, token)
@@ -705,6 +740,8 @@ private fun ChatTab(
         onPartial: (String) -> Unit
     ) -> com.alam.hermeshybrid.engine.AgentResponse
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val uriHandler = LocalUriHandler.current
@@ -712,6 +749,36 @@ private fun ChatTab(
     var isThinking by remember { mutableStateOf(false) }
     var liveStatusText by remember { mutableStateOf("") }
     var activeJob by remember { mutableStateOf<Job?>(null) }
+    var speakingIndex by remember { mutableStateOf<Int?>(null) }
+
+    val tts = remember {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                instance?.language = Locale.getDefault()
+            }
+        }
+        instance
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            tts.stop()
+            tts.shutdown()
+        }
+    }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                inputText = if (inputText.isBlank()) spoken else "$inputText $spoken"
+            }
+        }
+    }
 
     val lastMsgLength = messages.lastOrNull()?.text?.length ?: 0
     LaunchedEffect(messages.size, lastMsgLength) {
@@ -762,7 +829,8 @@ private fun ChatTab(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 6.dp)
         ) {
-            items(messages) { msg ->
+            items(messages.size) { index ->
+                val msg = messages[index]
                 val isUser = msg.sender == "You" || msg.sender == "Alam"
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -796,16 +864,60 @@ private fun ChatTab(
                             .padding(12.dp)
                     ) {
                         Column {
-                            if (msg.badge != null) {
+                            if (msg.badge != null || !isUser) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        msg.badge ?: "",
+                                        fontSize = 10.sp,
+                                        color = AccentCyan,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (!isUser && msg.text.isNotBlank() && msg.text != "...") {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Text(
+                                                text = if (speakingIndex == index) "Stop" else "Listen",
+                                                fontSize = 10.sp,
+                                                color = if (speakingIndex == index) OfflineAmber else TextSecondary,
+                                                modifier = Modifier.clickable {
+                                                    if (speakingIndex == index) {
+                                                        tts.stop()
+                                                        speakingIndex = null
+                                                    } else {
+                                                        tts.stop()
+                                                        val cleanText = msg.text
+                                                            .replace("**", "")
+                                                            .replace("`", "")
+                                                            .replace("#", "")
+                                                        tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "msg_$index")
+                                                        speakingIndex = index
+                                                    }
+                                                }
+                                            )
+                                            Text(
+                                                text = "Copy",
+                                                fontSize = 10.sp,
+                                                color = TextSecondary,
+                                                modifier = Modifier.clickable {
+                                                    clipboard.setText(AnnotatedString(msg.text))
+                                                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            SelectionContainer {
                                 Text(
-                                    msg.badge,
-                                    fontSize = 10.sp,
-                                    color = AccentCyan,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(bottom = 4.dp)
+                                    text = if (isUser) AnnotatedString(msg.text) else renderSimpleMarkdown(msg.text),
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp
                                 )
                             }
-                            Text(msg.text, color = TextPrimary, fontSize = 14.sp, lineHeight = 20.sp)
                             if (msg.sources.isNotEmpty()) {
                                 var sourcesExpanded by remember { mutableStateOf(false) }
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -878,7 +990,7 @@ private fun ChatTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(vertical = 4.dp)
         ) {
-            val quickChips = listOf("Latest AI news", "/remember ", "Mera memory dikhao")
+            val quickChips = listOf("Latest AI news", "/remember ", "Show my memory", "Summarize my notes")
             items(quickChips) { chip ->
                 AssistChip(
                     onClick = { inputText = chip },
@@ -898,7 +1010,7 @@ private fun ChatTab(
                 value = inputText,
                 onValueChange = { inputText = it },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Poocho ya /remember likho...", color = TextSecondary, fontSize = 13.sp) },
+                placeholder = { Text("Ask anything or /remember...", color = TextSecondary, fontSize = 13.sp) },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -910,7 +1022,27 @@ private fun ChatTab(
                     unfocusedTextColor = TextPrimary
                 )
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            IconButton(
+                enabled = !isThinking,
+                onClick = {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message...")
+                    }
+                    runCatching { speechLauncher.launch(intent) }.onFailure {
+                        Toast.makeText(context, "Voice input not available on this device", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(SurfaceDark)
+                    .border(1.dp, BorderDark, CircleShape)
+            ) {
+                Text("🎙", fontSize = 16.sp)
+            }
+            Spacer(modifier = Modifier.width(6.dp))
             if (isThinking) {
                 FilledIconButton(
                     onClick = {
@@ -1129,6 +1261,9 @@ private fun SetupTab(
     isSyncingWiki: Boolean,
     initialGhRepo: String,
     initialGhToken: String,
+    userName: String,
+    preferredLanguage: String,
+    onSavePreferences: (name: String, language: String) -> Unit,
     onPickWikiFolder: () -> Unit,
     onSyncGitHubWiki: (repo: String, token: String) -> Unit,
     currentVersion: String,
@@ -1147,6 +1282,9 @@ private fun SetupTab(
     var hfToken by remember { mutableStateOf("") }
     var ghRepo by remember { mutableStateOf(initialGhRepo) }
     var ghToken by remember { mutableStateOf(initialGhToken) }
+    var nameInput by remember(userName) { mutableStateOf(userName) }
+    var langInput by remember(preferredLanguage) { mutableStateOf(preferredLanguage) }
+    val uriHandler = LocalUriHandler.current
 
     Column(
         modifier = Modifier
@@ -1385,6 +1523,60 @@ private fun SetupTab(
             }
         }
 
+        Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Personalization", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Your Name (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Preferred Reply Language", color = TextSecondary, fontSize = 12.sp)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val langs = listOf("Auto", "English", "Hindi", "Hinglish")
+                    items(langs) { lang ->
+                        FilterChip(
+                            selected = langInput == lang,
+                            onClick = {
+                                langInput = lang
+                                onSavePreferences(nameInput, lang)
+                            },
+                            label = { Text(lang, fontSize = 12.sp) }
+                        )
+                    }
+                }
+                Button(
+                    onClick = { onSavePreferences(nameInput, langInput) },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentViolet),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save Preferences")
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = CardDark), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("About & Privacy", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Text("Hermes Hybrid AI v$currentVersion • MIT License", color = AccentCyan, fontSize = 12.sp)
+                Text(
+                    "Offline inference, chat history, and saved memory stay on your device. No ads or tracking.",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+                Text(
+                    "GitHub Repository: github.com/Vrbx84/hermes-hybrid-app",
+                    color = AccentCyan,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable {
+                        runCatching { uriHandler.openUri("https://github.com/Vrbx84/hermes-hybrid-app") }
+                    }
+                )
+            }
+        }
+
         Text("Active Plugins", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
         plugins.forEach { plugin ->
             val enabled = !plugin.requiresNetwork || isOnline
@@ -1409,6 +1601,96 @@ private fun SetupTab(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+        }
+    }
+}
+
+private fun renderSimpleMarkdown(raw: String): AnnotatedString {
+    return buildAnnotatedString {
+        val lines = raw.split("\n")
+        lines.forEachIndexed { lineIdx, originalLine ->
+            val trimmed = originalLine.trimStart()
+            var content = originalLine
+            var isHeading = false
+            when {
+                trimmed.startsWith("### ") -> {
+                    content = trimmed.removePrefix("### ")
+                    isHeading = true
+                }
+                trimmed.startsWith("## ") -> {
+                    content = trimmed.removePrefix("## ")
+                    isHeading = true
+                }
+                trimmed.startsWith("# ") -> {
+                    content = trimmed.removePrefix("# ")
+                    isHeading = true
+                }
+                trimmed.startsWith("- ") -> content = "• " + trimmed.removePrefix("- ")
+                trimmed.startsWith("* ") -> content = "• " + trimmed.removePrefix("* ")
+            }
+
+            if (isHeading) {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = AccentCyan))
+            }
+
+            var i = 0
+            while (i < content.length) {
+                when {
+                    content.startsWith("**", i) -> {
+                        val end = content.indexOf("**", i + 2)
+                        if (end != -1) {
+                            pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = TextPrimary))
+                            append(content.substring(i + 2, end))
+                            pop()
+                            i = end + 2
+                        } else {
+                            append("**")
+                            i += 2
+                        }
+                    }
+                    content[i] == '`' -> {
+                        val end = content.indexOf('`', i + 1)
+                        if (end != -1) {
+                            pushStyle(
+                                SpanStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    background = BgDark,
+                                    color = AccentCyan
+                                )
+                            )
+                            append(content.substring(i + 1, end))
+                            pop()
+                            i = end + 1
+                        } else {
+                            append('`')
+                            i += 1
+                        }
+                    }
+                    content[i] == '*' && (i + 1 < content.length && content[i + 1] != ' ') -> {
+                        val end = content.indexOf('*', i + 1)
+                        if (end != -1 && end > i + 1) {
+                            pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                            append(content.substring(i + 1, end))
+                            pop()
+                            i = end + 1
+                        } else {
+                            append('*')
+                            i += 1
+                        }
+                    }
+                    else -> {
+                        append(content[i])
+                        i += 1
+                    }
+                }
+            }
+
+            if (isHeading) {
+                pop()
+            }
+            if (lineIdx < lines.lastIndex) {
+                append("\n")
             }
         }
     }

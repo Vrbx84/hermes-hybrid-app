@@ -240,6 +240,14 @@ class HybridAgentRouter(
 
         val todayStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
         val webContextBudget = if (intent == TurnIntent.EXPAND_FOLLOWUP) 1900 else 1650
+        val prefLang = localLlm.preferredLanguage
+        val langInstruction = when (prefLang) {
+            "English" -> "in clear English"
+            "Hindi" -> "in clear Hindi (Devanagari)"
+            "Hinglish" -> "in natural Hinglish"
+            else -> "in the same language they used (English, Hindi, or Hinglish)"
+        }
+        val userNameLabel = localLlm.userName.trim().ifBlank { "User" }
 
         val finalPrompt = buildString {
             appendLine("Current date & time: $todayStr")
@@ -250,7 +258,7 @@ class HybridAgentRouter(
             if (recentHistory.isNotEmpty()) {
                 appendLine("## Recent Conversation")
                 recentHistory.takeLast(4).forEach { (u, a) ->
-                    appendLine("User: ${u.take(140)}")
+                    appendLine("$userNameLabel: ${u.take(140)}")
                     appendLine("Hermes: ${a.take(320)}")
                 }
                 appendLine()
@@ -261,7 +269,7 @@ class HybridAgentRouter(
                 appendLine(searchResult.contextText.take(webContextBudget))
                 appendLine()
                 appendLine(
-                    "RULES: Answer the user directly in the same language they used (English, Hindi, or Hinglish) using ONLY the concrete trends, hashtags, headlines, and facts in Live Web Context above. " +
+                    "RULES: Answer $userNameLabel directly $langInstruction using ONLY the concrete trends, hashtags, headlines, and facts in Live Web Context above. " +
                         "List the actual topics/hashtags as short bullet points or numbered items. " +
                         "NEVER give generic advice like 'check Google Trends or Aaj Tak', NEVER say 'main check kar raha hoon', NEVER paste raw URLs, and NEVER invent trends."
                 )
@@ -277,11 +285,11 @@ class HybridAgentRouter(
                 )
             } else {
                 appendLine(
-                    "RULES: Answer the user directly in the same language they used using Relevant Memory, Local Wiki Context, and Recent Conversation above. Do not invent facts."
+                    "RULES: Answer $userNameLabel directly $langInstruction using Relevant Memory, Local Wiki Context, and Recent Conversation above. Do not invent facts."
                 )
             }
 
-            appendLine("## Current Message (User)")
+            appendLine("## Current Message ($userNameLabel)")
             appendLine(trimmed)
         }
 

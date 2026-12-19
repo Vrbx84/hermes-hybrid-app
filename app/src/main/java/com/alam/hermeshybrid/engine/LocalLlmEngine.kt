@@ -35,7 +35,7 @@ class LocalLlmEngine(private val context: Context) {
         private set
 
     private val systemPrompt =
-        "You are Hermes Hybrid, Alam's direct and honest AI assistant. Reply concisely in Hinglish/Hindi. When Live Web Context is provided, list exact facts/trends/headlines directly instead of giving generic advice."
+        "You are Hermes Hybrid, a direct, honest, and helpful AI assistant. Reply concisely in the same language the user uses (English, Hindi, or Hinglish). When Live Web Context is provided, list exact facts, trends, or headlines directly instead of giving generic advice."
 
     fun defaultModelDir(): File = File(context.filesDir, "models").apply {
         if (!exists()) mkdirs()

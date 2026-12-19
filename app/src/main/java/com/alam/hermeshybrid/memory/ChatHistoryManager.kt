@@ -82,7 +82,7 @@ class ChatHistoryManager(context: Context) {
     }
 
     fun makeTitle(messages: List<StoredChatMessage>): String {
-        val firstUser = messages.firstOrNull { it.sender == "Alam" && it.text.isNotBlank() }?.text
+        val firstUser = messages.firstOrNull { (it.sender == "You" || it.sender == "Alam") && it.text.isNotBlank() }?.text
             ?: return "New Chat"
         val clean = firstUser.replace("\n", " ").trim()
         return if (clean.length <= 42) clean else clean.take(40).trimEnd() + "…"

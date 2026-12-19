@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Connects Hermes Hybrid to either:
  * 1. A local Android Wiki folder (SAF OpenDocumentTree), OR
- * 2. A private GitHub repository (e.g. Vrbx84/Hermes-prvt) synced into offline cache.
+ * 2. A public or private GitHub repository (e.g. owner/repo) synced into offline cache.
  */
 class WikiManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("hermes_wiki_prefs", Context.MODE_PRIVATE)
@@ -49,7 +49,7 @@ class WikiManager(private val context: Context) {
         prefs.edit().putString("local_folder_uri", uri.toString()).apply()
     }
 
-    fun getGitHubRepo(): String = prefs.getString("gh_repo", "Vrbx84/Hermes-prvt") ?: "Vrbx84/Hermes-prvt"
+    fun getGitHubRepo(): String = prefs.getString("gh_repo", "") ?: ""
     fun getGitHubToken(): String = prefs.getString("gh_token", "") ?: ""
 
     fun saveGitHubConfig(repo: String, token: String) {
@@ -154,7 +154,7 @@ class WikiManager(private val context: Context) {
     suspend fun syncFromGitHub(repo: String, token: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanRepo = repo.trim().removePrefix("https://github.com/").trim('/')
-            require(cleanRepo.contains("/")) { "Repo format: owner/repo (e.g. Vrbx84/Hermes-prvt)" }
+            require(cleanRepo.contains("/")) { "Repo format: owner/repo (e.g. username/my-notes)" }
 
             val treeUrl = "https://api.github.com/repos/$cleanRepo/git/trees/main?recursive=1"
             val treeReq = Request.Builder()
@@ -448,7 +448,7 @@ class WikiManager(private val context: Context) {
         }
 
         if (allFileHits.isEmpty()) {
-            return@withContext "Wiki (`${getLocalFolderName()}`, ${mdFiles.size} notes) mein **${rawTerms.joinToString(" ")}** ka koi matching record nahi mila.\n• Spelling ya Hindi/English variant try karein (e.g. `Asgar`, `Arsad`, `Moosa`, `Gata 551`)."
+            return@withContext "No matching record found for **${rawTerms.joinToString(" ")}** in `${getLocalFolderName()}` (${mdFiles.size} notes).\n• Try a different spelling or keyword."
         }
 
         val sb = StringBuilder()

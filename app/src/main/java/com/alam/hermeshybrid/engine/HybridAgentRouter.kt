@@ -144,7 +144,7 @@ class HybridAgentRouter(
             val allMem = memoryManager.getAllRecent(10)
             if (allMem.isEmpty()) "Abhi koi saved memory nahi hai."
             else buildString {
-                appendLine("## Saved Memories (Alam)")
+                appendLine("## Saved Memories")
                 allMem.forEach { appendLine("- ${it.key}: ${it.content}") }
             }
         } else {
@@ -181,7 +181,7 @@ class HybridAgentRouter(
 
         if (intent == TurnIntent.WIKI_LOOKUP && !shouldUseOnline) {
             if (wikiManager.cachedFileCount() == 0) {
-                val noWikiReply = "Abhi app ke andar koi Wiki folder ya notes sync nahi hain. Setup tab mein jaakar 'Connect Phone Wiki Folder' tap karein."
+                val noWikiReply = "No Wiki folder or notes are synced yet. Go to the Setup tab and tap 'Connect Phone Wiki Folder' to get started."
                 recentHistory.add(trimmed to noWikiReply)
                 if (recentHistory.size > 6) recentHistory.removeAt(0)
                 lastTurnWasWiki = true
@@ -250,7 +250,7 @@ class HybridAgentRouter(
             if (recentHistory.isNotEmpty()) {
                 appendLine("## Recent Conversation")
                 recentHistory.takeLast(4).forEach { (u, a) ->
-                    appendLine("Alam: ${u.take(140)}")
+                    appendLine("User: ${u.take(140)}")
                     appendLine("Hermes: ${a.take(320)}")
                 }
                 appendLine()
@@ -261,27 +261,27 @@ class HybridAgentRouter(
                 appendLine(searchResult.contextText.take(webContextBudget))
                 appendLine()
                 appendLine(
-                    "RULES: Answer Alam directly in natural Hinglish using ONLY the concrete trends, hashtags, headlines, and facts in Live Web Context above. " +
+                    "RULES: Answer the user directly in the same language they used (English, Hindi, or Hinglish) using ONLY the concrete trends, hashtags, headlines, and facts in Live Web Context above. " +
                         "List the actual topics/hashtags as short bullet points or numbered items. " +
                         "NEVER give generic advice like 'check Google Trends or Aaj Tak', NEVER say 'main check kar raha hoon', NEVER paste raw URLs, and NEVER invent trends."
                 )
             } else if (intent == TurnIntent.WIKI_LOOKUP) {
                 appendLine(
-                    "RULES: Alam's Wiki folder (${wikiManager.getLocalFolderName()}) IS CONNECTED and matching records are loaded in Local Wiki Matches / Overview above. " +
-                        "Extract and present ALL matching entries directly in Hinglish (names, father/husband name, house/gata/khata number, village, and filename). " +
-                        "NEVER ask Alam for another file or khatedar name if matching lines are already shown above, and NEVER pretend the folder is missing."
+                    "RULES: The user's Wiki folder (${wikiManager.getLocalFolderName()}) IS CONNECTED and matching records are loaded in Local Wiki Matches / Overview above. " +
+                        "Extract and present ALL matching entries directly (names, details, numbers, and filename). " +
+                        "NEVER ask the user for another file if matching lines are already shown above, and NEVER pretend the folder is missing."
                 )
             } else if (intent == TurnIntent.CASUAL_OR_META) {
                 appendLine(
-                    "RULES: Alam is giving feedback, greeting, or asking to clarify/reformat. Reply directly, honestly, and briefly in Hinglish based on Recent Conversation."
+                    "RULES: The user is giving feedback, greeting, or asking to clarify/reformat. Reply directly, honestly, and briefly based on Recent Conversation."
                 )
             } else {
                 appendLine(
-                    "RULES: Answer Alam directly in natural Hinglish using Relevant Memory, Local Wiki Context, and Recent Conversation above. Do not invent facts."
+                    "RULES: Answer the user directly in the same language they used using Relevant Memory, Local Wiki Context, and Recent Conversation above. Do not invent facts."
                 )
             }
 
-            appendLine("## Current Message (Alam)")
+            appendLine("## Current Message (User)")
             appendLine(trimmed)
         }
 

@@ -223,7 +223,7 @@ fun HermesAppRoot(
                 add(
                     ChatMessage(
                         sender = "Hermes",
-                        text = "Namaste Alam! Main Hermes Hybrid hoon.\n• Internet ON: Live Web Search + Local AI\n• Internet OFF: Pure Offline Gemma 4 E4B\n• Setup tab se model load ya download karein.",
+                        text = "Hi! I'm Hermes Hybrid AI.\n• Online: Live Web Search + Local AI\n• Offline: Private on-device Gemma 4 E4B\n• Go to the Setup tab to download or load a model.",
                         badge = "System Ready"
                     )
                 )
@@ -235,7 +235,7 @@ fun HermesAppRoot(
         val pairs = mutableListOf<Pair<String, String>>()
         var pendingUser: String? = null
         for (m in msgs) {
-            if (m.sender == "Alam") {
+            if (m.sender == "You" || m.sender == "Alam") {
                 pendingUser = m.text
             } else if (m.sender == "Hermes" && pendingUser != null && m.text.isNotBlank() && m.text != "...") {
                 pairs.add(pendingUser to m.text)
@@ -246,7 +246,7 @@ fun HermesAppRoot(
     }
 
     fun persistCurrentChat() {
-        val hasUserMsg = messages.any { it.sender == "Alam" && it.text.isNotBlank() }
+        val hasUserMsg = messages.any { (it.sender == "You" || it.sender == "Alam") && it.text.isNotBlank() }
         if (!hasUserMsg) return
         val stored = messages
             .filter { it.text.isNotBlank() && it.text != "..." }
@@ -413,7 +413,7 @@ fun HermesAppRoot(
                                 messages.add(
                                     ChatMessage(
                                         sender = "Hermes",
-                                        text = "Nayi chat shuru ho gayi hai, Alam! Poochiye kya kaam hai?",
+                                        text = "Started a new chat! How can I help you today?",
                                         badge = "New Chat"
                                     )
                                 )
@@ -668,7 +668,7 @@ fun HermesAppRoot(
                                             messages.add(
                                                 ChatMessage(
                                                     sender = "Hermes",
-                                                    text = "Nayi chat shuru ho gayi hai, Alam! Poochiye kya kaam hai?",
+                                                    text = "Started a new chat! How can I help you today?",
                                                     badge = "New Chat"
                                                 )
                                             )
@@ -763,7 +763,7 @@ private fun ChatTab(
             contentPadding = PaddingValues(vertical = 6.dp)
         ) {
             items(messages) { msg ->
-                val isUser = msg.sender == "Alam"
+                val isUser = msg.sender == "You" || msg.sender == "Alam"
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
@@ -929,7 +929,7 @@ private fun ChatTab(
                     onClick = {
                         val query = inputText.trim()
                         inputText = ""
-                        messages.add(ChatMessage("Alam", query))
+                        messages.add(ChatMessage("You", query))
                         val botIndex = messages.size
                         messages.add(ChatMessage("Hermes", "...", "Thinking"))
                         isThinking = true
@@ -1325,7 +1325,7 @@ private fun SetupTab(
                 OutlinedTextField(
                     value = ghRepo,
                     onValueChange = { ghRepo = it },
-                    label = { Text("GitHub Repo (e.g. Vrbx84/Hermes-prvt)") },
+                    label = { Text("GitHub Repo (e.g. owner/repo)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

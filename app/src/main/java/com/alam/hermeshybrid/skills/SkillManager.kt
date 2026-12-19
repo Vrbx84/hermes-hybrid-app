@@ -22,9 +22,9 @@ class SkillManager(private val context: Context) {
         if (!assistantSkill.exists()) {
             assistantSkill.writeText(
                 """
-                # Hindi Assistant Skill
-                - Reply to Alam in clear, direct Hindi/Hinglish.
-                - Use offline Gemma 4 E4B for normal tasks and online search for latest trends or heavy queries.
+                # General Assistant Skill
+                - Reply clearly, directly, and concisely in the user's preferred language (English, Hindi, or Hinglish).
+                - Use offline Gemma 4 E4B for normal/private tasks and live web search for latest trends, news, or real-time queries.
                 """.trimIndent()
             )
         }

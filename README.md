@@ -4,6 +4,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/Vrbx84/hermes-hybrid-app?label=Release)](https://github.com/Vrbx84/hermes-hybrid-app/releases/latest)
 [![Android](https://img.shields.io/badge/Android-API%2026%2B%20(Target%2035)-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
 [![LiteRT-LM](https://img.shields.io/badge/LiteRT--LM-0.21.0%20%7C%20Gemma%204%20E4B-8B5CF6)](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Hermes Hybrid AI** is a privacy-first Android AI assistant that combines **on-device offline inference (Google LiteRT-LM + Gemma 4 E4B)** with **real-time online search**. When connected to the internet, it grounds replies in live web search, trends, and news; when offline, it runs completely on-device without sending data to external servers.
 
@@ -93,3 +94,9 @@ app/src/main/java/com/alam/hermeshybrid/
 └── wiki/
     └── WikiManager.kt               # Local SAF / GitHub Markdown sync and instant exact-row search
 ```
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

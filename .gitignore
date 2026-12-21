@@ -6,4 +6,15 @@ app/build/
 local.properties
 .DS_Store
 
+# Signing keys & build outputs (never commit!)
+*.keystore
+*.jks
+debug.keystore
+release.keystore
+keystore.properties
+*.apk
+*.aab
+*.part
+
+# External native source cloned in CI / locally
 app/src/main/cpp/llama.cpp/

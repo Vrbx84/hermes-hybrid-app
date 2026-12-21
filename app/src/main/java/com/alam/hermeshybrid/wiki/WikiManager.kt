@@ -2,6 +2,9 @@ package com.alam.hermeshybrid.wiki
 
 import android.content.Context
 import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,7 +13,12 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.KeyStore
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Connects Hermes Hybrid to either:
@@ -50,14 +58,83 @@ class WikiManager(private val context: Context) {
     }
 
     fun getGitHubRepo(): String = prefs.getString("gh_repo", "") ?: ""
-    fun getGitHubToken(): String = prefs.getString("gh_token", "") ?: ""
+
+    fun getGitHubToken(): String {
+        val encrypted = prefs.getString("gh_token_enc", null)
+        if (!encrypted.isNullOrBlank()) {
+            return decryptToken(encrypted)
+        }
+        // Seamless one-time migration from legacy plain-text gh_token
+        val legacyPlain = prefs.getString("gh_token", "") ?: ""
+        if (legacyPlain.isNotBlank()) {
+            val enc = encryptToken(legacyPlain)
+            if (enc != null) {
+                prefs.edit()
+                    .putString("gh_token_enc", enc)
+                    .remove("gh_token")
+                    .apply()
+            }
+        }
+        return legacyPlain
+    }
 
     fun saveGitHubConfig(repo: String, token: String) {
-        prefs.edit()
+        val trimmedToken = token.trim()
+        val editor = prefs.edit()
             .putString("gh_repo", repo.trim())
-            .putString("gh_token", token.trim())
-            .apply()
+            .remove("gh_token")
+        if (trimmedToken.isBlank()) {
+            editor.remove("gh_token_enc")
+        } else {
+            val enc = encryptToken(trimmedToken)
+            if (enc != null) {
+                editor.putString("gh_token_enc", enc)
+            } else {
+                editor.putString("gh_token", trimmedToken)
+            }
+        }
+        editor.apply()
     }
+
+    private fun getOrCreateTokenKey(): SecretKey {
+        val alias = "hermes_github_token_key"
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun encryptToken(plain: String): String? = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateTokenKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+        Base64.encodeToString(combined, Base64.NO_WRAP)
+    }.getOrNull()
+
+    private fun decryptToken(encoded: String): String = runCatching {
+        val combined = Base64.decode(encoded, Base64.NO_WRAP)
+        if (combined.size <= 12) return@runCatching ""
+        val iv = combined.copyOfRange(0, 12)
+        val ciphertext = combined.copyOfRange(12, combined.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateTokenKey(), GCMParameterSpec(128, iv))
+        String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }.getOrDefault("")
 
     fun cachedFileCount(): Int {
         return cacheDir.walkTopDown().count { it.isFile && it.extension == "md" }

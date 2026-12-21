@@ -12,8 +12,8 @@ android {
         applicationId = "com.alam.hermeshybrid"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 11
-        versionName = (project.findProperty("appVersionName") as? String) ?: "1.0.11"
+        versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 34
+        versionName = (project.findProperty("appVersionName") as? String) ?: "1.0.34"
         ndk {
             abiFilters += "arm64-v8a"
         }

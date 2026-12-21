@@ -84,11 +84,11 @@
 
 ## Building from Source
 
-> **Note:** This repository does **not** include a committed `gradlew` wrapper script. Build with a locally installed **Gradle 9.3.1** (matching `.github/workflows/build.yml`).
+This repository includes the **Gradle 9.3.1 Wrapper** (`gradlew` / `gradlew.bat`), so you don't need to install Gradle separately.
 
 ### Requirements
 - **JDK:** 21
-- **Gradle:** 9.3.1 | **AGP:** 9.1.1 | **Kotlin:** 2.2.21
+- **Gradle Wrapper:** 9.3.1 (bundled) | **AGP:** 9.1.1 | **Kotlin:** 2.2.21
 - **Android SDK:** `compileSdk 35`, `minSdk 26`, `targetSdk 35` (with NDK & CMake for `llama.cpp`)
 
 ### Build Steps
@@ -100,11 +100,14 @@ cd hermes-hybrid-app
 # Required for the native GGUF engine (same step used in GitHub Actions)
 git clone --depth 1 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
 
-# Build APK
-gradle assembleDebug -PappVersionName=1.0.0 -PappVersionCode=1
+# Build APK (Linux/macOS)
+./gradlew assembleDebug -PappVersionName=1.0.0 -PappVersionCode=1
+
+# Build APK (Windows)
+# gradlew.bat assembleDebug -PappVersionName=1.0.0 -PappVersionCode=1
 ```
 
-For signed release builds, provide a keystore and set `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` before running `gradle assembleRelease`. (All `*.keystore`, `*.jks`, and `*.apk` files are ignored by `.gitignore`.)
+For signed release builds, provide a keystore and set `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` before running `./gradlew assembleRelease`. (All `*.keystore`, `*.jks`, and `*.apk` files are ignored by `.gitignore`.)
 
 ---
 

@@ -56,34 +56,15 @@ class AppUpdater(private val context: Context) {
         val current = currentVersionName()
 
         val result = runCatching {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/Vrbx84/hermes-hybrid-app/releases/latest")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "HermesHybridApp/1.0")
-                .build()
-
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
-                val json = JSONObject(resp.body?.string().orEmpty())
-                val tag = json.optString("tag_name").removePrefix("v").trim()
-                val notes = json.optString("body").trim()
-                val assets = json.optJSONArray("assets")
-                var apkUrl = ""
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(i) ?: continue
-                        val name = asset.optString("name")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url")
-                            break
-                        }
-                    }
-                }
-                if (tag.isNotBlank() && apkUrl.isNotBlank() && isNewerVersion(tag, current)) {
-                    AppUpdateInfo(latestVersion = tag, downloadUrl = apkUrl, releaseNotes = notes)
+            val latestTag = fetchLatestTagViaWebRedirect()
+            if (latestTag.isNotBlank()) {
+                if (isNewerVersion(latestTag, current)) {
+                    buildUpdateInfoFromTag(latestTag)
                 } else {
-                    null
+                    null // Already up-to-date; do NOT hit rate-limited GitHub REST API
                 }
+            } else {
+                fetchViaGitHubApi(current)
             }
         }
 
@@ -207,6 +188,83 @@ class AppUpdater(private val context: Context) {
                 )
             }
         )
+    }
+
+    private fun fetchLatestTagViaWebRedirect(): String {
+        // Public web redirect avoids GitHub REST API 403 rate limits on shared mobile IPs.
+        val noRedirectClient = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://github.com/Vrbx84/hermes-hybrid-app/releases/latest")
+                .head()
+                .header("User-Agent", "HermesHybridApp/1.0")
+                .build()
+            noRedirectClient.newCall(req).execute().use { resp ->
+                val location = resp.header("Location").orEmpty()
+                if (location.contains("/releases/tag/")) {
+                    location.substringAfterLast("/releases/tag/").removePrefix("v").trim()
+                } else {
+                    ""
+                }
+            }
+        }.getOrDefault("")
+    }
+
+    private fun buildUpdateInfoFromTag(tag: String): AppUpdateInfo {
+        val apkName = runCatching {
+            val req = Request.Builder()
+                .url("https://github.com/Vrbx84/hermes-hybrid-app/releases/expanded_assets/v$tag")
+                .header("User-Agent", "HermesHybridApp/1.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val html = resp.body?.string().orEmpty()
+                Regex("""HermesHybrid-v[0-9.]+(?:-debug)?\.apk""").find(html)?.value.orEmpty()
+            }
+        }.getOrDefault("").ifBlank { "HermesHybrid-v$tag.apk" }
+
+        val apkUrl = "https://github.com/Vrbx84/hermes-hybrid-app/releases/download/v$tag/$apkName"
+        return AppUpdateInfo(
+            latestVersion = tag,
+            downloadUrl = apkUrl,
+            releaseNotes = "Latest signed release v$tag"
+        )
+    }
+
+    private fun fetchViaGitHubApi(current: String): AppUpdateInfo? {
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/Vrbx84/hermes-hybrid-app/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "HermesHybridApp/1.0")
+            .build()
+
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
+            val json = JSONObject(resp.body?.string().orEmpty())
+            val tag = json.optString("tag_name").removePrefix("v").trim()
+            val notes = json.optString("body").trim()
+            val assets = json.optJSONArray("assets")
+            var apkUrl = ""
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = asset.optString("browser_download_url")
+                        break
+                    }
+                }
+            }
+            if (tag.isNotBlank() && apkUrl.isNotBlank() && isNewerVersion(tag, current)) {
+                AppUpdateInfo(latestVersion = tag, downloadUrl = apkUrl, releaseNotes = notes)
+            } else {
+                null
+            }
+        }
     }
 
     private fun isNewerVersion(remote: String, local: String): Boolean {

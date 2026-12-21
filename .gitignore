@@ -5,3 +5,5 @@ app/build/
 *.iml
 local.properties
 .DS_Store
+
+app/src/main/cpp/llama.cpp/

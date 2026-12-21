@@ -1277,6 +1277,7 @@ private fun SetupTab(
 ) {
     val defaultLitertUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm"
     val gpuLitertUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it-gpu.litertlm"
+    val dolphinGgufUrl = "https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-3B-GGUF/resolve/main/Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf"
 
     var modelUrl by remember { mutableStateOf(defaultLitertUrl) }
     var hfToken by remember { mutableStateOf("") }
@@ -1381,6 +1382,11 @@ private fun SetupTab(
                         label = { Text("Gemma 4 E4B GPU", fontSize = 11.sp) }
                     )
                 }
+                FilterChip(
+                    selected = modelUrl == dolphinGgufUrl,
+                    onClick = { modelUrl = dolphinGgufUrl },
+                    label = { Text("Dolphin 3B Uncensored (GGUF ~2.0GB)", fontSize = 11.sp) }
+                )
 
                 OutlinedTextField(
                     value = modelUrl,

@@ -3,9 +3,6 @@ name: Build & Release Android APK
 on:
   push:
     branches: [ main ]
-    paths-ignore:
-      - 'README.md'
-      - 'LICENSE'
   workflow_dispatch:
 
 permissions:
@@ -30,53 +27,32 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Setup Signing Keystore
-        id: signing
+      - name: Clone llama.cpp for GGUF Native Engine
+        run: git clone --depth 1 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/llama.cpp
+
+      - name: Setup Persistent Debug Keystore
         env:
-          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ -n "$RELEASE_KEYSTORE_B64" ]; then
-            echo "$RELEASE_KEYSTORE_B64" | base64 -d > release.keystore
-            echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_name=HermesHybrid-v1.0.${{ github.run_number }}.apk" >> "$GITHUB_OUTPUT"
-            echo "Using release.keystore for signed release build"
-          elif [ -n "$DEBUG_KEYSTORE_B64" ]; then
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
             echo "$DEBUG_KEYSTORE_B64" | base64 -d > debug.keystore
             mkdir -p "$HOME/.android"
             cp debug.keystore "$HOME/.android/debug.keystore"
             keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA256:"
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_name=HermesHybrid-v1.0.${{ github.run_number }}-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "RELEASE_KEYSTORE_B64 not set; falling back to persistent debug.keystore"
           else
-            echo "mode=debug" >> "$GITHUB_OUTPUT"
-            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "apk_name=HermesHybrid-v1.0.${{ github.run_number }}-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "Warning: No keystore secret set; using ephemeral debug keystore"
+            echo "Warning: DEBUG_KEYSTORE_B64 not set; using ephemeral debug keystore"
           fi
 
-      - name: Build APK
-        env:
-          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: |
-          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
-            gradle assembleRelease --no-daemon -PappVersionName=1.0.${{ github.run_number }} -PappVersionCode=${{ github.run_number }}
-          else
-            gradle assembleDebug --no-daemon -PappVersionName=1.0.${{ github.run_number }} -PappVersionCode=${{ github.run_number }}
-          fi
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon -PappVersionName=1.0.${{ github.run_number }} -PappVersionCode=${{ github.run_number }}
 
       - name: Verify APK Signing Certificate
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --print-certs "${{ steps.signing.outputs.apk_path }}"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
 
       - name: Prepare Release APK
-        run: cp "${{ steps.signing.outputs.apk_path }}" "${{ steps.signing.outputs.apk_name }}"
+        run: cp app/build/outputs/apk/debug/app-debug.apk HermesHybrid-v1.0.${{ github.run_number }}-debug.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -87,10 +63,10 @@ jobs:
             Hermes Hybrid AI Android APK (Offline Gemma 4 E4B + Online Search + Memory + Skills + Plugins).
             Download the `.apk` below and install directly on your phone.
           make_latest: true
-          files: ${{ steps.signing.outputs.apk_name }}
+          files: HermesHybrid-v1.0.${{ github.run_number }}-debug.apk
 
-      - name: Upload APK Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hermes-hybrid-apk
-          path: ${{ steps.signing.outputs.apk_name }}
+          name: hermes-hybrid-debug-apk
+          path: HermesHybrid-v1.0.${{ github.run_number }}-debug.apk

@@ -22,6 +22,8 @@ import kotlin.coroutines.resume
  */
 class LocalLlmEngine(private val context: Context) {
     private var engine: Engine? = null
+    private var llamaCpp: LlamaCppEngine? = null
+    private var isGgufActive: Boolean = false
 
     @Volatile
     private var activeConversation: Conversation? = null
@@ -55,7 +57,7 @@ class LocalLlmEngine(private val context: Context) {
     }
 
     fun listDownloadedModels(): List<File> {
-        val supported = setOf("litertlm", "task", "bin", "tflite")
+        val supported = setOf("litertlm", "task", "bin", "tflite", "gguf")
         return defaultModelDir().listFiles()
             ?.filter { it.isFile && it.extension.lowercase() in supported && it.length() > 1024L }
             ?.sortedByDescending { it.lastModified() }
@@ -79,7 +81,11 @@ class LocalLlmEngine(private val context: Context) {
 
     fun stopGeneration() {
         stopRequested = true
-        runCatching { activeConversation?.cancelProcess() }
+        if (isGgufActive) {
+            llamaCpp?.stopGeneration()
+        } else {
+            runCatching { activeConversation?.cancelProcess() }
+        }
     }
 
     suspend fun loadModel(modelPath: String, useGpu: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
@@ -88,6 +94,18 @@ class LocalLlmEngine(private val context: Context) {
             require(file.exists()) { "Model file not found: $modelPath" }
 
             close()
+
+            if (file.extension.equals("gguf", ignoreCase = true)) {
+                val gguf = LlamaCppEngine()
+                gguf.loadModel(file.absolutePath, nCtx = 2048).getOrThrow()
+                llamaCpp = gguf
+                isGgufActive = true
+                activeBackendName = "CPU (GGUF)"
+                loadedModelPath = file.absolutePath
+                return@runCatching
+            }
+
+            isGgufActive = false
 
             val preferredBackend = if (useGpu) Backend.GPU() else Backend.CPU()
             val config = EngineConfig(
@@ -128,6 +146,13 @@ class LocalLlmEngine(private val context: Context) {
         prompt: String,
         onPartialUpdate: (String) -> Unit = {}
     ): String = withContext(Dispatchers.IO) {
+        if (isGgufActive) {
+            val gguf = llamaCpp
+                ?: return@withContext "Offline GGUF model abhi load nahi hua hai."
+            stopRequested = false
+            return@withContext gguf.generateStream(prompt, maxTokens = 512, onPartialUpdate = onPartialUpdate)
+        }
+
         val activeEngine = engine
             ?: return@withContext "Offline model abhi load nahi hua hai. Setup tab mein jaakar model Load ya Download karein."
 
@@ -211,8 +236,11 @@ class LocalLlmEngine(private val context: Context) {
 
     fun close() {
         stopGeneration()
+        runCatching { llamaCpp?.close() }
         runCatching { activeConversation?.close() }
         runCatching { engine?.close() }
+        llamaCpp = null
+        isGgufActive = false
         activeConversation = null
         engine = null
         loadedModelPath = null

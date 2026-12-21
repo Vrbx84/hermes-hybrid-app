@@ -14,6 +14,15 @@ android {
         targetSdk = 35
         versionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 11
         versionName = (project.findProperty("appVersionName") as? String) ?: "1.0.11"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
     }
 
     signingConfigs {
